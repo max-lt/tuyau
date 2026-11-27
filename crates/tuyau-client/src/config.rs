@@ -20,6 +20,9 @@ pub struct ClientConfig {
 pub struct IngressRule {
     pub host: String,
     pub local_addr: String,
+    /// The server listener this rule serves; `None` for the public one.
+    #[serde(default)]
+    pub listener: Option<String>,
 }
 
 impl ClientConfig {
@@ -118,6 +121,23 @@ mod tests {
         assert_eq!(cfg.ingress[0].host, "alpha.example.com");
         assert_eq!(cfg.ingress[0].local_addr, "127.0.0.1:8080");
         assert_eq!(cfg.ingress[1].host, "beta.example.com");
+        assert_eq!(cfg.ingress[1].listener, None);
+    }
+
+    #[test]
+    fn parses_an_ingress_rule_of_a_listener() {
+        let toml = r#"
+            server_addr = "tunnel.example.com:4433"
+            server_cert_fingerprint_sha256 = "00000000000000000000000000000000000000000000000000000000000000aa"
+            token = "00000000000000000000000000000000000000000000000000000000000000bb"
+            client_name = "mail"
+            [[ingress]]
+            host = "example.com"
+            listener = "mx"
+            local_addr = "127.0.0.1:2525"
+        "#;
+        let cfg = ClientConfig::from_toml_str(toml).unwrap();
+        assert_eq!(cfg.ingress[0].listener.as_deref(), Some("mx"));
     }
 
     #[test]

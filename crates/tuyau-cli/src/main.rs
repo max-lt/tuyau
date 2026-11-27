@@ -314,6 +314,7 @@ fn parse_ingress(entries: &[String]) -> Result<Vec<IngressRule>> {
             Ok(IngressRule {
                 host: host.into(),
                 local_addr: local_addr.into(),
+                ..Default::default()
             })
         })
         .collect()

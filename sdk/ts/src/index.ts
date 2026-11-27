@@ -151,9 +151,10 @@ async function handleDataStream(
   const { value, leftover } = await readFrame(reader);
   const header = value as DataStreamHeader;
 
-  const local = ingress[header.hostname];
+  // The ingress serves the public listener only.
+  const local = header.listener === null ? ingress[header.hostname] : undefined;
   if (!local) {
-    log(`no ingress for '${header.hostname}', dropping stream`);
+    log(`no ingress for '${header.hostname}' (listener ${header.listener ?? "public"}), dropping stream`);
     await reader.cancel().catch(() => {});
     return;
   }

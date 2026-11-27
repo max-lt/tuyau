@@ -38,11 +38,14 @@ pub enum TlsMode {
 /// First frame on each server-initiated data stream: tells the tunnel client
 /// which logical hostname this stream serves, the public peer's address (for
 /// logging / `X-Forwarded-For`), and which TLS mode the server applied.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataStreamHeader {
     pub hostname: String,
     pub peer_addr: String,
     pub mode: TlsMode,
+    /// The server listener that took the connection; `None` for the public
+    /// listener.
+    pub listener: Option<String>,
 }
 
 // Encode token as a CBOR byte string (major type 2) rather than an array

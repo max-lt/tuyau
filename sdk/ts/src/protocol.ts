@@ -2,7 +2,7 @@
 // `tuyau-protocol` crate exactly.
 //
 //   frame = [u32 big-endian payload length][CBOR payload]
-//   ALPN  = "tuyau/1"
+//   ALPN  = "tuyau/2"
 //   MAX_FRAME_SIZE = 64 KiB
 //
 // Hello (client → server, first client-opened bidi stream):
@@ -10,11 +10,13 @@
 // HelloResponse (server → client, same stream):
 //   "Welcome"  |  { Reject: { reason: tstr } }
 // DataStreamHeader (server → client, first frame of each server-opened stream):
-//   CBOR map { hostname: tstr, peer_addr: tstr, mode: "terminated" | "passthrough" }
+//   CBOR map { hostname: tstr, peer_addr: tstr,
+//              mode: "terminated" | "tls_offload" | "passthrough",
+//              listener: tstr / null }
 
 import { Encoder } from "cbor-x";
 
-export const ALPN = "tuyau/1";
+export const ALPN = "tuyau/2";
 export const MAX_FRAME_SIZE = 64 * 1024;
 const LEN_PREFIX = 4;
 
@@ -32,7 +34,9 @@ export type HelloResponse = "Welcome" | { Reject: { reason: string } };
 export interface DataStreamHeader {
   hostname: string;
   peer_addr: string;
-  mode: "terminated" | "passthrough";
+  mode: "terminated" | "tls_offload" | "passthrough";
+  /** The server listener of the connection; null for the public listener. */
+  listener: string | null;
 }
 
 /** Encode a value as a single length-delimited CBOR frame. */

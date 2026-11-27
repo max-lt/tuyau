@@ -209,6 +209,7 @@ mod tests {
             hostname: "alpha.example.com".into(),
             peer_addr: "10.0.0.1:54321".into(),
             mode: TlsMode::Terminated,
+            ..Default::default()
         };
         let mut codec = FrameCodec::<DataStreamHeader>::new();
         let mut buf = BytesMut::new();
@@ -223,6 +224,22 @@ mod tests {
             hostname: "secure.example.com".into(),
             peer_addr: "2001:db8::1:443".into(),
             mode: TlsMode::Passthrough,
+            ..Default::default()
+        };
+        let mut codec = FrameCodec::<DataStreamHeader>::new();
+        let mut buf = BytesMut::new();
+        codec.encode(header.clone(), &mut buf).unwrap();
+        let decoded = codec.decode(&mut buf).unwrap().unwrap();
+        assert_eq!(decoded, header);
+    }
+
+    #[test]
+    fn data_stream_header_roundtrip_listener() {
+        let header = DataStreamHeader {
+            hostname: "example.com".into(),
+            peer_addr: "203.0.113.7:50000".into(),
+            mode: TlsMode::TlsOffload,
+            listener: Some("mx".into()),
         };
         let mut codec = FrameCodec::<DataStreamHeader>::new();
         let mut buf = BytesMut::new();

@@ -50,6 +50,11 @@ impl TunnelConnection {
         &self.header.peer_addr
     }
 
+    /// Server listener that took the connection; `None` for the public one.
+    pub fn listener(&self) -> Option<&str> {
+        self.header.listener.as_deref()
+    }
+
     /// TLS mode the tuyau-server applied for this hostname (terminated bytes
     /// are plaintext; passthrough bytes are opaque TLS).
     pub fn tls_mode(&self) -> TlsMode {

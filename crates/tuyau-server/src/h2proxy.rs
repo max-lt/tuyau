@@ -219,7 +219,7 @@ async fn proxy(
 
     match routes.lookup(&sni) {
         Some(Route::Tunnel(entry)) => {
-            let Some((send, recv)) = open_tunnel_stream(&entry, &sni, peer).await else {
+            let Some((send, recv)) = open_tunnel_stream(&entry, None, &sni, peer).await else {
                 return Ok(bad_gateway(&error_502));
             };
             // RecvStream is the read half, SendStream the write half; join them

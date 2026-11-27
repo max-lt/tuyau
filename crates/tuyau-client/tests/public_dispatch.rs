@@ -299,6 +299,7 @@ async fn public_tls_passthrough_forwards_raw_tls() {
         vec![tuyau_client::IngressRule {
             host: "secure.example.com".into(),
             local_addr: local_addr.to_string(),
+            ..Default::default()
         }],
     )
     .await;
@@ -504,6 +505,7 @@ async fn end_to_end_http_request_through_tunnel() {
         vec![tuyau_client::IngressRule {
             host: "alpha.example.com".into(),
             local_addr: local_addr.to_string(),
+            ..Default::default()
         }],
     )
     .await;
@@ -690,6 +692,7 @@ async fn serve_handles_multiple_sequential_requests() {
         vec![tuyau_client::IngressRule {
             host: "alpha.example.com".into(),
             local_addr: local_addr.to_string(),
+            ..Default::default()
         }],
     )
     .await;
@@ -733,6 +736,7 @@ async fn serve_handles_concurrent_public_connections() {
         vec![tuyau_client::IngressRule {
             host: "alpha.example.com".into(),
             local_addr: local_addr.to_string(),
+            ..Default::default()
         }],
     )
     .await;
@@ -817,6 +821,7 @@ async fn multi_client_routing_keeps_hostnames_isolated() {
             ingress: vec![tuyau_client::IngressRule {
                 host: host.into(),
                 local_addr: local.to_string(),
+                ..Default::default()
             }],
         };
         async move { TunnelClient::connect(cfg).await.unwrap() }
@@ -938,6 +943,7 @@ async fn large_payload_roundtrips_through_tunnel() {
         vec![tuyau_client::IngressRule {
             host: "alpha.example.com".into(),
             local_addr: local_addr.to_string(),
+            ..Default::default()
         }],
     )
     .await;

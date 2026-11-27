@@ -42,7 +42,7 @@ pub struct TunnelStream {
 pub struct TunnelClient {
     connection: quinn::Connection,
     endpoint: Endpoint,
-    ingress: Arc<HashMap<String, String>>,
+    ingress: Arc<Ingress>,
 }
 
 impl TunnelClient {
@@ -95,10 +95,10 @@ impl TunnelClient {
             Err(_) => return Err(ClientError::ConnectTimeout),
         };
 
-        let ingress: HashMap<String, String> = config
+        let ingress: Ingress = config
             .ingress
             .iter()
-            .map(|r| (r.host.clone(), r.local_addr.clone()))
+            .map(|r| ((r.listener.clone(), r.host.clone()), r.local_addr.clone()))
             .collect();
         let ingress = Arc::new(ingress);
 
@@ -226,16 +226,22 @@ impl TunnelClient {
     }
 }
 
-async fn forward_stream(stream: TunnelStream, ingress: Arc<HashMap<String, String>>) {
+/// The local address of each (listener, hostname); `None` is the public
+/// listener.
+type Ingress = HashMap<(Option<String>, String), String>;
+
+async fn forward_stream(stream: TunnelStream, ingress: Arc<Ingress>) {
     let TunnelStream {
         header,
         mut send,
         mut recv,
     } = stream;
 
-    let Some(local_addr) = ingress.get(&header.hostname) else {
+    let key = (header.listener.clone(), header.hostname.clone());
+    let Some(local_addr) = ingress.get(&key) else {
         tracing::warn!(
             hostname = %header.hostname,
+            listener = ?header.listener,
             "no ingress rule for hostname, dropping stream"
         );
         let _ = send.finish();

@@ -472,7 +472,7 @@ where
             Some(Route::Tunnel(entry)) => {
                 tracing::info!(peer = %peer, sni = %sni, target = %format!("tunnel:{}", entry.client_name), "public connection routed (terminated)");
                 let header = ends.proxy_header(entry.proxy_protocol);
-                if let Some((mut send, recv)) = open_tunnel_stream(&entry, &sni, peer).await
+                if let Some((mut send, recv)) = open_tunnel_stream(&entry, None, &sni, peer).await
                     && send_proxy_header(&mut send, header, &sni, peer).await
                 {
                     pipe_bytes(tls_stream, send, recv).await;
@@ -509,7 +509,7 @@ where
             Some(Route::Tunnel(entry)) => {
                 tracing::info!(peer = %peer, sni = %sni, target = %format!("tunnel:{}", entry.client_name), "public connection routed (passthrough)");
                 let header = ends.proxy_header(entry.proxy_protocol);
-                if let Some((mut send, recv)) = open_tunnel_stream(&entry, &sni, peer).await
+                if let Some((mut send, recv)) = open_tunnel_stream(&entry, None, &sni, peer).await
                     && send_proxy_header(&mut send, header, &sni, peer).await
                 {
                     pipe_bytes(prefixed, send, recv).await;
@@ -661,8 +661,12 @@ where
 /// Open a bidi QUIC stream on the matched tunnel and send the
 /// `DataStreamHeader` as the first frame. Returns `None` on any failure
 /// (logged); caller drops the connection.
+///
+/// `listener` is the server listener of the connection, `None` for the public
+/// one.
 pub(crate) async fn open_tunnel_stream(
     route: &RouteEntry,
+    listener: Option<&str>,
     sni: &str,
     peer: SocketAddr,
 ) -> Option<(quinn::SendStream, quinn::RecvStream)> {
@@ -677,6 +681,7 @@ pub(crate) async fn open_tunnel_stream(
         hostname: sni.to_string(),
         peer_addr: peer.to_string(),
         mode: route.tls_mode,
+        listener: listener.map(str::to_owned),
     };
     let mut writer = FramedWrite::new(send, FrameCodec::<DataStreamHeader>::new());
     if let Err(e) = writer.send(header).await {
