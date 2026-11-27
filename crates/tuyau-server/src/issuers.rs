@@ -76,7 +76,9 @@ struct Issuer {
 }
 
 /// How a hostname got its issuer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum IssuerChoice {
     /// Its entry names the issuer.
     Named,
@@ -89,6 +91,7 @@ pub enum IssuerChoice {
 
 /// The issuer of a hostname, and how it got it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HostIssuer {
     pub issuer: String,
     pub choice: IssuerChoice,

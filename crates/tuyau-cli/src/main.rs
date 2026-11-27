@@ -284,13 +284,8 @@ fn build_client_config_inner(
 
     let ingress = parse_ingress(&args.ingress)?;
 
-    let cfg = ClientConfig {
-        server_addr,
-        server_cert_fingerprint_sha256: fingerprint,
-        token,
-        client_name,
-        ingress,
-    };
+    let mut cfg = ClientConfig::new(server_addr, fingerprint, token, client_name);
+    cfg.ingress = ingress;
     cfg.validate()
         .map_err(|e| anyhow!("invalid client config: {e}"))?;
     Ok(cfg)
@@ -311,10 +306,7 @@ fn parse_ingress(entries: &[String]) -> Result<Vec<IngressRule>> {
                     "invalid --ingress '{e}': HOST and LOCAL_ADDR must both be non-empty"
                 ));
             }
-            Ok(IngressRule {
-                host: host.to_string(),
-                local_addr: local_addr.to_string(),
-            })
+            Ok(IngressRule::new(host, local_addr))
         })
         .collect()
 }

@@ -219,6 +219,7 @@ async fn proxy(
         // One connection per request, so the listener sees the peer of each
         Some(Route::Local {
             target: UpstreamTarget::Internal(name),
+            ..
         }) => match pool
             .internal()
             .connect(&name, &sni, peer, TlsMode::Terminated)

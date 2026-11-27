@@ -23,7 +23,8 @@ use tokio_util::codec::{FramedRead, FramedWrite};
 
 use tuyau_protocol::{ALPN, FrameCodec, Hello, HelloResponse};
 use tuyau_server::{
-    Balance, ClientGrant, ControlEvent, RoutingBackend, ServerConfig, TlsMode, TunnelServer,
+    Balance, ClientGrant, ControlEvent, GrantedHost, RoutingBackend, ServerConfig, TlsMode,
+    TunnelServer,
 };
 
 /// A minimal embedder-style backend: admits one token, granting one passthrough
@@ -36,10 +37,9 @@ struct OneToken {
 #[tuyau_server::async_trait]
 impl RoutingBackend for OneToken {
     async fn admit(&self, token: &[u8; 32]) -> Option<ClientGrant> {
-        (token == &self.token).then(|| ClientGrant {
-            client_name: "dyn".into(),
-            balance: Balance::RoundRobin,
-            hostnames: vec![(self.host.clone(), TlsMode::Passthrough)],
+        (token == &self.token).then(|| {
+            let host = GrantedHost::new(self.host.clone(), TlsMode::Passthrough);
+            ClientGrant::new("dyn", Balance::RoundRobin, vec![host])
         })
     }
 }
@@ -47,21 +47,10 @@ impl RoutingBackend for OneToken {
 /// Dynamic config: `clients` / `hostnames` are owned by the backend, so they are
 /// left empty here (which static mode would reject).
 fn dyn_cfg(dir: &TempDir) -> ServerConfig {
-    ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-        upstreams: vec![],
-    }
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg
 }
 
 #[tokio::test]
@@ -121,11 +110,12 @@ impl RoutingBackend for TwoTenants {
             0xBB => "bob",
             _ => return None,
         };
-        Some(ClientGrant {
-            client_name: client_name.into(),
-            balance: Balance::RoundRobin,
-            hostnames: vec![("shop.example".into(), TlsMode::Terminated)],
-        })
+        let host = GrantedHost::new("shop.example", TlsMode::Terminated);
+        Some(ClientGrant::new(
+            client_name,
+            Balance::RoundRobin,
+            vec![host],
+        ))
     }
 }
 

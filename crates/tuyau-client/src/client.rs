@@ -31,6 +31,7 @@ const MAX_IDLE: Duration = Duration::from_secs(20);
 /// surface of the lib-first API. M5d will add `quinn`-free wrappers
 /// (`tokio::io::AsyncRead`/`Listener` adapters) on top.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TunnelStream {
     pub header: DataStreamHeader,
     pub send: quinn::SendStream,

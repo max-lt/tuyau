@@ -32,30 +32,15 @@ impl RoutingBackend for NoClients {
 }
 
 fn config(dir: &tempfile::TempDir, tls_mode: TlsMode) -> ServerConfig {
-    ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![UpstreamEntry {
-            host: "admin.example.com".into(),
-            local_addr: None,
-            local_socket: None,
-            internal_listener: Some("admin".into()),
-            tls_mode,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-        }],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-    }
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![UpstreamEntry::internal(
+        "admin.example.com",
+        "admin",
+        tls_mode,
+    )];
+    cfg
 }
 
 async fn start(dir: &tempfile::TempDir, tls_mode: TlsMode) -> (TunnelServer, SocketAddr) {

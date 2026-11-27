@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 
 use tuyau_protocol::{DataStreamHeader, FrameCodec};
 
-use crate::config::TlsMode;
+use crate::config::{ProxyProtocol, TlsMode};
 use crate::error::ServerError;
 use crate::meter::{Meter, Metered};
 use crate::routes::{Route, RouteEntry, RoutingTable, UpstreamTarget};
@@ -235,6 +235,9 @@ async fn accept_loop(
     // starve the rest (including anything else this server fronts).
     let per_ip = PerIpLimiter::new(max_conns_per_ip(max_conns));
     let pool = crate::local_pool::LocalPool::new(internal);
+    let bound = listener
+        .local_addr()
+        .expect("a bound listener has an address");
     loop {
         tokio::select! {
             _ = cancel.cancelled() => {
@@ -275,6 +278,10 @@ async fn accept_loop(
                 let routes = routes.clone();
                 let error_502 = error_502.clone();
                 let pool = pool.clone();
+                let ends = Ends {
+                    peer,
+                    local: stream.local_addr().unwrap_or(bound),
+                };
                 tokio::spawn(async move {
                     let _permit = permit; // released when this connection ends
                     let _ip_permit = ip_permit; // decrements the per-IP count on end
@@ -282,7 +289,7 @@ async fn accept_loop(
                     let start = std::time::Instant::now();
                     let stream = Metered::new(stream, meter.clone());
 
-                    if let Err(e) = handle_public(stream, peer, tls, routes, pool, error_502).await {
+                    if let Err(e) = handle_public(stream, ends, tls, routes, pool, error_502).await {
                         tracing::warn!(peer = %peer, error = %e, "public connection error");
                     }
 
@@ -299,9 +306,23 @@ async fn accept_loop(
     }
 }
 
+/// The two ends of a public connection.
+#[derive(Clone, Copy)]
+struct Ends {
+    peer: SocketAddr,
+    /// The address of the public listener that took the connection.
+    local: SocketAddr,
+}
+
+impl Ends {
+    fn proxy_header(self, version: Option<ProxyProtocol>) -> Option<Vec<u8>> {
+        version.map(|v| v.header(self.peer, self.local))
+    }
+}
+
 async fn handle_public<S>(
     mut stream: S,
-    peer: SocketAddr,
+    ends: Ends,
     tls: PublicTls,
     routes: RoutingTable,
     pool: crate::local_pool::LocalPool,
@@ -310,6 +331,8 @@ async fn handle_public<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let peer = ends.peer;
+
     // 1. Read the ClientHello record off the wire (NOT peeking — consumed
     //    bytes are replayed below via PrefixedStream so both terminated and
     //    passthrough paths see the same stream the client sent).
@@ -424,18 +447,25 @@ where
         match routes.lookup(&sni) {
             Some(Route::Tunnel(entry)) => {
                 tracing::info!(peer = %peer, sni = %sni, target = %format!("tunnel:{}", entry.client_name), "public connection routed (terminated)");
-                if let Some((send, recv)) = open_tunnel_stream(&entry, &sni, peer).await {
+                let header = ends.proxy_header(entry.proxy_protocol);
+                if let Some((mut send, recv)) = open_tunnel_stream(&entry, &sni, peer).await
+                    && send_proxy_header(&mut send, header, &sni, peer).await
+                {
                     pipe_bytes(tls_stream, send, recv).await;
                 }
             }
-            Some(Route::Local { target, .. }) => {
+            Some(Route::Local {
+                target,
+                proxy_protocol,
+            }) => {
                 tracing::info!(peer = %peer, sni = %sni, "public connection routed (terminated, local)");
                 let mode = if offload {
                     TlsMode::TlsOffload
                 } else {
                     TlsMode::Terminated
                 };
-                dispatch_local(tls_stream, &target, &pool, &sni, peer, mode).await;
+                let header = ends.proxy_header(proxy_protocol);
+                dispatch_local(tls_stream, &target, &pool, &sni, peer, mode, header).await;
             }
             None if offload => {
                 // No HTTP semantics on an offload host — a 502 page would be
@@ -454,13 +484,21 @@ where
         match routes.lookup(&sni) {
             Some(Route::Tunnel(entry)) => {
                 tracing::info!(peer = %peer, sni = %sni, target = %format!("tunnel:{}", entry.client_name), "public connection routed (passthrough)");
-                if let Some((send, recv)) = open_tunnel_stream(&entry, &sni, peer).await {
+                let header = ends.proxy_header(entry.proxy_protocol);
+                if let Some((mut send, recv)) = open_tunnel_stream(&entry, &sni, peer).await
+                    && send_proxy_header(&mut send, header, &sni, peer).await
+                {
                     pipe_bytes(prefixed, send, recv).await;
                 }
             }
-            Some(Route::Local { target, .. }) => {
+            Some(Route::Local {
+                target,
+                proxy_protocol,
+            }) => {
                 tracing::info!(peer = %peer, sni = %sni, "public connection routed (passthrough, local)");
-                dispatch_local(prefixed, &target, &pool, &sni, peer, TlsMode::Passthrough).await;
+                let header = ends.proxy_header(proxy_protocol);
+                let mode = TlsMode::Passthrough;
+                dispatch_local(prefixed, &target, &pool, &sni, peer, mode, header).await;
             }
             None => {
                 tracing::warn!(peer = %peer, sni = %sni, "no route for SNI, dropping");
@@ -481,17 +519,22 @@ async fn dispatch_local<S>(
     sni: &str,
     peer: SocketAddr,
     tls_mode: TlsMode,
+    proxy_header: Option<Vec<u8>>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     match target {
         UpstreamTarget::Tcp(addr) => {
-            if let Some(up) = connect_tcp(*addr, sni, peer).await {
+            if let Some(mut up) = connect_tcp(*addr, sni, peer).await
+                && send_proxy_header(&mut up, proxy_header, sni, peer).await
+            {
                 splice_local(public_stream, up).await;
             }
         }
         UpstreamTarget::Unix(path) => {
-            if let Some(up) = connect_unix(path, sni, peer).await {
+            if let Some(mut up) = connect_unix(path, sni, peer).await
+                && send_proxy_header(&mut up, proxy_header, sni, peer).await
+            {
                 splice_local(public_stream, up).await;
             }
         }
@@ -499,6 +542,26 @@ async fn dispatch_local<S>(
             if let Some(up) = pool.internal().connect(name, sni, peer, tls_mode).await {
                 splice_local(public_stream, up).await;
             }
+        }
+    }
+}
+
+/// Writes the PROXY protocol header, if any, before the first byte of the
+/// client. `false` on failure (logged).
+async fn send_proxy_header<W: AsyncWrite + Unpin>(
+    upstream: &mut W,
+    header: Option<Vec<u8>>,
+    sni: &str,
+    peer: SocketAddr,
+) -> bool {
+    let Some(header) = header else {
+        return true;
+    };
+    match upstream.write_all(&header).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(peer = %peer, sni = %sni, error = %e, "PROXY protocol header write failed");
+            false
         }
     }
 }

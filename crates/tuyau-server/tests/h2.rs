@@ -158,30 +158,14 @@ async fn h2_browser_reaches_h1_backend() {
     let backend = spawn_h1_backend().await;
 
     let dir = tempfile::TempDir::new().unwrap();
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![UpstreamEntry {
-            host: "front.example.com".into(),
-            local_addr: Some(backend),
-            local_socket: None,
-            internal_listener: None,
-            tls_mode: TlsMode::Terminated,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-        }],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![UpstreamEntry::tcp(
+        "front.example.com",
+        backend,
+        TlsMode::Terminated,
+    )];
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
 
@@ -233,39 +217,19 @@ async fn h2_browser_reaches_h1_backend() {
 async fn start_terminated_to(
     backend: std::net::SocketAddr,
 ) -> (TunnelServer, std::net::SocketAddr) {
-    start_terminated_target(Some(backend), None).await
+    let upstream = UpstreamEntry::tcp("front.example.com", backend, TlsMode::Terminated);
+    start_terminated_upstream(upstream).await
 }
 
-/// Like [`start_terminated_to`], to a TCP address or a Unix socket.
-async fn start_terminated_target(
-    local_addr: Option<std::net::SocketAddr>,
-    local_socket: Option<std::path::PathBuf>,
+/// Like [`start_terminated_to`], with any upstream.
+async fn start_terminated_upstream(
+    upstream: UpstreamEntry,
 ) -> (TunnelServer, std::net::SocketAddr) {
     let dir = tempfile::TempDir::new().unwrap();
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![UpstreamEntry {
-            host: "front.example.com".into(),
-            local_addr,
-            local_socket,
-            internal_listener: None,
-            tls_mode: TlsMode::Terminated,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-        }],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![upstream];
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
     (server, public)
@@ -439,7 +403,8 @@ async fn a_unix_socket_upstream_shares_one_backend_connection() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("app.sock");
     let accepted = spawn_counting_backend(UnixListener::bind(&path).unwrap()).await;
-    let (server, public) = start_terminated_target(None, Some(path)).await;
+    let upstream = UpstreamEntry::unix("front.example.com", path, TlsMode::Terminated);
+    let (server, public) = start_terminated_upstream(upstream).await;
 
     let mut h2 = h2_sender(public).await;
 

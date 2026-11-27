@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // take down everything this server fronts. Never reintroduce a poisoning lock here.
 use parking_lot::RwLock;
 
-use crate::config::{Balance, HostnameEntry, TlsMode, UpstreamEntry};
+use crate::backend::GrantedHost;
+use crate::config::{Balance, HostnameEntry, ProxyProtocol, TlsMode, UpstreamEntry};
 
 /// A single resolved tunnel route: the connection chosen to serve one public
 /// connection, plus the metadata the public listener needs.
@@ -19,6 +20,7 @@ use crate::config::{Balance, HostnameEntry, TlsMode, UpstreamEntry};
 pub struct RouteEntry {
     pub client_name: String,
     pub tls_mode: TlsMode,
+    pub proxy_protocol: Option<ProxyProtocol>,
     pub conn: quinn::Connection,
 }
 
@@ -37,7 +39,10 @@ pub enum UpstreamTarget {
 #[derive(Debug, Clone)]
 pub enum Route {
     Tunnel(RouteEntry),
-    Local { target: UpstreamTarget },
+    Local {
+        target: UpstreamTarget,
+        proxy_protocol: Option<ProxyProtocol>,
+    },
 }
 
 /// A static local upstream resolved for a hostname (from [`UpstreamEntry`]).
@@ -45,6 +50,7 @@ pub enum Route {
 struct LocalUpstream {
     target: UpstreamTarget,
     tls_mode: TlsMode,
+    proxy_protocol: Option<ProxyProtocol>,
 }
 
 /// The entry keys a lowercase `host` matches, most specific first: the host,
@@ -70,6 +76,7 @@ pub(crate) fn host_patterns(host: &str) -> Vec<String> {
 struct HostRoutes {
     client_name: String,
     tls_mode: TlsMode,
+    proxy_protocol: Option<ProxyProtocol>,
     conns: Vec<quinn::Connection>,
     cursor: AtomicUsize,
 }
@@ -174,6 +181,7 @@ fn config_routes(
             let upstream = LocalUpstream {
                 target,
                 tls_mode: u.tls_mode,
+                proxy_protocol: u.proxy_protocol,
             };
             Some((u.host.to_ascii_lowercase(), upstream))
         })
@@ -303,7 +311,7 @@ impl RoutingTable {
     /// or when nothing was holding the hosts yet).
     pub fn install(
         &self,
-        hosts: Vec<(String, TlsMode)>,
+        hosts: Vec<GrantedHost>,
         client_name: &str,
         balance: Balance,
         conn: &quinn::Connection,
@@ -316,10 +324,17 @@ impl RoutingTable {
         let new_id = conn.stable_id();
         let mut displaced: Vec<quinn::Connection> = Vec::new();
 
-        for (host, tls_mode) in hosts {
-            let entry = guard.entry(host).or_insert_with(|| HostRoutes {
+        for granted in hosts {
+            // A terminated host shares upstream connections between clients
+            let proxy_protocol = match granted.tls_mode {
+                TlsMode::Passthrough | TlsMode::TlsOffload => granted.proxy_protocol,
+                _ => None,
+            };
+            let tls_mode = granted.tls_mode;
+            let entry = guard.entry(granted.host).or_insert_with(|| HostRoutes {
                 client_name: client_name.to_string(),
                 tls_mode,
+                proxy_protocol,
                 conns: Vec::new(),
                 cursor: AtomicUsize::new(0),
             });
@@ -341,6 +356,7 @@ impl RoutingTable {
                 entry.client_name = client_name.to_string();
             }
             entry.tls_mode = tls_mode;
+            entry.proxy_protocol = proxy_protocol;
 
             match balance {
                 Balance::LastWriteWins => {
@@ -423,7 +439,8 @@ impl RoutingTable {
 
         if let Some(up) = upstream {
             return Some(Route::Local {
-                target: up.target.clone(),
+                target: up.target,
+                proxy_protocol: up.proxy_protocol,
             });
         }
 
@@ -440,6 +457,7 @@ impl RoutingTable {
                 return Some(Route::Tunnel(RouteEntry {
                     client_name: entry.client_name.clone(),
                     tls_mode: entry.tls_mode,
+                    proxy_protocol: entry.proxy_protocol,
                     conn: conn.clone(),
                 }));
             }
@@ -462,6 +480,7 @@ mod tests {
             tls_cert_file: None,
             tls_key_file: None,
             issuer: None,
+            proxy_protocol: None,
         }
     }
 
@@ -469,6 +488,7 @@ mod tests {
         match route? {
             Route::Local {
                 target: UpstreamTarget::Tcp(addr),
+                ..
             } => Some(addr.port()),
             _ => None,
         }
@@ -519,6 +539,7 @@ mod tests {
             tls_cert_file: None,
             tls_key_file: None,
             issuer: None,
+            proxy_protocol: None,
         };
         let table = RoutingTable::from_config(
             &[tunnel],

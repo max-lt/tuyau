@@ -28,17 +28,15 @@ const DEFAULT_PAGE: &str = "crates/tuyau-client/examples/page.html";
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_env_filter("info").init();
 
-    let cfg = ClientConfig {
-        server_addr: env::var("TUYAU_SERVER").context("TUYAU_SERVER")?,
-        server_cert_fingerprint_sha256: hex_32(&env::var("TUYAU_FINGERPRINT")?)?,
-        token: hex_32(&env::var("TUYAU_TOKEN")?)?,
-        client_name: hostname::get()
+    let cfg = ClientConfig::new(
+        env::var("TUYAU_SERVER").context("TUYAU_SERVER")?,
+        hex_32(&env::var("TUYAU_FINGERPRINT")?)?,
+        hex_32(&env::var("TUYAU_TOKEN")?)?,
+        hostname::get()
             .ok()
             .and_then(|h| h.into_string().ok())
             .unwrap_or_else(|| "embedded-axum".into()),
-        // No [[ingress]] — we are not forwarding; we serve directly.
-        ingress: vec![],
-    };
+    );
 
     let tunnel = TunnelClient::connect(cfg).await?;
     tracing::info!("tunnel connected, axum serving");

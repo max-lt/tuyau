@@ -2,14 +2,54 @@ use async_trait::async_trait;
 use parking_lot::RwLock;
 use subtle::ConstantTimeEq;
 
-use crate::config::{Balance, ClientEntry, HostnameEntry, ServerConfig, TlsMode};
+use crate::config::{Balance, ClientEntry, HostnameEntry, ProxyProtocol, ServerConfig, TlsMode};
 
 /// What the core needs to admit a client tunnel: who it is, how to balance
 /// several tunnels of that identity, and which hostnames it serves.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ClientGrant {
     pub client_name: String,
     pub balance: Balance,
-    pub hostnames: Vec<(String, TlsMode)>,
+    pub hostnames: Vec<GrantedHost>,
+}
+
+impl ClientGrant {
+    pub fn new(
+        client_name: impl Into<String>,
+        balance: Balance,
+        hostnames: Vec<GrantedHost>,
+    ) -> Self {
+        Self {
+            client_name: client_name.into(),
+            balance,
+            hostnames,
+        }
+    }
+}
+
+/// One hostname of a [`ClientGrant`], with how the core serves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GrantedHost {
+    pub host: String,
+    pub tls_mode: TlsMode,
+    /// As `proxy_protocol` of [`HostnameEntry`]. The core writes the header at
+    /// the start of the tunnel stream, so the client passes it to its upstream.
+    /// Ignored in `terminated` mode.
+    pub proxy_protocol: Option<ProxyProtocol>,
+}
+
+// Only an embedder builds a grant (`dynamic`)
+#[cfg_attr(not(feature = "dynamic"), allow(dead_code))]
+impl GrantedHost {
+    pub fn new(host: impl Into<String>, tls_mode: TlsMode) -> Self {
+        Self {
+            host: host.into(),
+            tls_mode,
+            proxy_protocol: None,
+        }
+    }
 }
 
 /// The core's sole policy input. The server calls [`RoutingBackend::admit`] when
@@ -82,14 +122,18 @@ impl StaticConfig {
             .hostnames
             .iter()
             .filter(|h| h.client == client.name)
-            .map(|h| (h.host.clone(), h.tls_mode))
+            .map(|h| GrantedHost {
+                host: h.host.clone(),
+                tls_mode: h.tls_mode,
+                proxy_protocol: h.proxy_protocol,
+            })
             .collect();
 
-        Some(ClientGrant {
-            client_name: client.name.clone(),
-            balance: client.balance,
+        Some(ClientGrant::new(
+            client.name.clone(),
+            client.balance,
             hostnames,
-        })
+        ))
     }
 }
 
@@ -117,6 +161,7 @@ mod tests {
             tls_cert_file: None,
             tls_key_file: None,
             issuer: None,
+            proxy_protocol: None,
         }
     }
 
@@ -197,7 +242,7 @@ mod tests {
             ],
         );
         let grant = b.admit(&TOK_A).await.unwrap();
-        let hosts: Vec<&str> = grant.hostnames.iter().map(|(h, _)| h.as_str()).collect();
+        let hosts: Vec<&str> = grant.hostnames.iter().map(|h| h.host.as_str()).collect();
         assert_eq!(hosts, vec!["a1.example", "a2.example"]);
     }
 
@@ -227,8 +272,8 @@ mod tests {
         assert_eq!(
             grant.hostnames,
             vec![
-                ("term.example".to_string(), TlsMode::Terminated),
-                ("pass.example".to_string(), TlsMode::Passthrough),
+                GrantedHost::new("term.example", TlsMode::Terminated),
+                GrantedHost::new("pass.example", TlsMode::Passthrough),
             ]
         );
     }
@@ -258,7 +303,7 @@ mod tests {
         assert_eq!(ga.balance, Balance::LastWriteWins);
         assert_eq!(
             ga.hostnames,
-            vec![("a.example".into(), TlsMode::Terminated)]
+            vec![GrantedHost::new("a.example", TlsMode::Terminated)]
         );
 
         let gb = b.admit(&TOK_B).await.unwrap();
@@ -266,7 +311,7 @@ mod tests {
         assert_eq!(gb.balance, Balance::RoundRobin);
         assert_eq!(
             gb.hostnames,
-            vec![("b.example".into(), TlsMode::Passthrough)]
+            vec![GrantedHost::new("b.example", TlsMode::Passthrough)]
         );
 
         assert!(b.admit(&TOK_C).await.is_none());
@@ -290,7 +335,7 @@ mod tests {
         assert_eq!(grant.balance, Balance::RoundRobin);
         assert_eq!(
             grant.hostnames,
-            vec![("second.example".to_string(), TlsMode::Terminated)]
+            vec![GrantedHost::new("second.example", TlsMode::Terminated)]
         );
     }
 
@@ -305,7 +350,7 @@ mod tests {
             ],
         );
         let grant = b.admit(&TOK_A).await.unwrap();
-        let hosts: Vec<&str> = grant.hostnames.iter().map(|(h, _)| h.as_str()).collect();
+        let hosts: Vec<&str> = grant.hostnames.iter().map(|h| h.host.as_str()).collect();
         assert_eq!(hosts, vec!["z.example", "m.example", "a.example"]);
     }
 

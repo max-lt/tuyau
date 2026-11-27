@@ -19,25 +19,9 @@ const WRONG_TOKEN: [u8; 32] = [0x99; 32];
 
 async fn spin_up_server() -> (TunnelServer, TempDir) {
     let dir = TempDir::new().unwrap();
-    let config = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: None,
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-        upstreams: vec![],
-        clients: vec![ClientEntry {
-            name: "service-a".into(),
-            token: VALID_TOKEN,
-            balance: Default::default(),
-        }],
-        hostnames: vec![],
-    };
+    let mut config = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    config.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    config.clients = vec![ClientEntry::new("service-a", VALID_TOKEN)];
     let server = TunnelServer::start(config).await.unwrap();
     (server, dir)
 }
@@ -269,25 +253,9 @@ async fn server_closes_silent_client() {
 #[tokio::test]
 async fn fingerprint_stable_across_restarts() {
     let dir = TempDir::new().unwrap();
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: None,
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-        upstreams: vec![],
-        clients: vec![ClientEntry {
-            name: "a".into(),
-            token: VALID_TOKEN,
-            balance: Default::default(),
-        }],
-        hostnames: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.clients = vec![ClientEntry::new("a", VALID_TOKEN)];
 
     let server1 = TunnelServer::start(cfg.clone()).await.unwrap();
     let fp1 = server1.cert_fingerprint();

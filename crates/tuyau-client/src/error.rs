@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ClientError {
     #[error("config: {0}")]
     Config(#[from] ConfigError),
@@ -46,6 +47,7 @@ pub enum ClientError {
 }
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ConfigError {
     #[error("parse error: {0}")]
     Parse(String),

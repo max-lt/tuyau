@@ -27,6 +27,7 @@ pub enum HelloResponse {
 ///   never decrypts, so the backend terminates its own TLS, end to end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TlsMode {
     #[default]
     Terminated,

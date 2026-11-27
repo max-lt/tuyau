@@ -16,6 +16,7 @@ use std::net::SocketAddr;
 // the value); without it the struct only shapes the no-op signature.
 #[cfg_attr(not(feature = "dynamic"), allow(dead_code))]
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TunnelInfo {
     pub client_name: String,
     pub peer: SocketAddr,

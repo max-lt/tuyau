@@ -6,9 +6,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub use tuyau_protocol::TlsMode;
 
+pub use crate::proxy_protocol::ProxyProtocol;
+
 use crate::error::ConfigError;
 
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct ServerConfig {
     pub listen_addr: SocketAddr,
     #[serde(default)]
@@ -69,6 +72,7 @@ pub struct ServerConfig {
 /// A hostname that the server terminates TLS for, given through the dynamic
 /// seam, and the issuer of its cert (`None` takes the default issuer).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TerminatedHost {
     pub host: String,
     pub issuer: Option<String>,
@@ -76,6 +80,7 @@ pub struct TerminatedHost {
 
 /// A named cert source.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[non_exhaustive]
 pub struct IssuerEntry {
     pub name: String,
     #[serde(default)]
@@ -86,6 +91,7 @@ pub struct IssuerEntry {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum IssuerKind {
     /// A CA whose key is on this machine and that the clients trust. The
     /// server signs a cert for each hostname at its first handshake. The key
@@ -111,6 +117,7 @@ pub enum IssuerKind {
 /// true for real Let's Encrypt certs. `contact` is the email the CA notifies
 /// for expiry / policy issues.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[non_exhaustive]
 pub struct AcmeSection {
     /// `mailto:` URL the CA contacts on issues.
     pub contact: String,
@@ -128,6 +135,7 @@ pub struct AcmeSection {
 /// same client identity (same token).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum Balance {
     /// The newest tunnel replaces the previous one for that client's
     /// hostnames; the old connection is closed. Good for reconnects.
@@ -139,6 +147,7 @@ pub enum Balance {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct ClientEntry {
     pub name: String,
     #[serde(deserialize_with = "deserialize_token_hex")]
@@ -150,6 +159,7 @@ pub struct ClientEntry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct HostnameEntry {
     pub host: String,
     pub client: String,
@@ -164,6 +174,10 @@ pub struct HostnameEntry {
     /// Name of the issuer of its cert; `None` takes the default issuer.
     #[serde(default)]
     pub issuer: Option<String>,
+    /// The PROXY protocol header to write before the first byte to the
+    /// upstream. `passthrough` and `tls_offload` only.
+    #[serde(default)]
+    pub proxy_protocol: Option<ProxyProtocol>,
 }
 
 /// A static local upstream: a hostname served by forwarding to a local address
@@ -183,6 +197,7 @@ pub struct HostnameEntry {
 /// Local upstreams win over tunnel routes for the same host, so a dynamic
 /// client can't hijack one.
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct UpstreamEntry {
     pub host: String,
     /// Forward to a local TCP address. Exactly one of `local_addr`,
@@ -206,9 +221,126 @@ pub struct UpstreamEntry {
     /// Name of the issuer of its cert, as in [`HostnameEntry`].
     #[serde(default)]
     pub issuer: Option<String>,
+    /// As in [`HostnameEntry`]. Not with `internal_listener`, whose upstream
+    /// gets the client in [`InternalConnect`](crate::InternalConnect).
+    #[serde(default)]
+    pub proxy_protocol: Option<ProxyProtocol>,
+}
+
+impl TerminatedHost {
+    pub fn new(host: impl Into<String>, issuer: Option<String>) -> Self {
+        Self {
+            host: host.into(),
+            issuer,
+        }
+    }
+}
+
+impl IssuerEntry {
+    pub fn new(name: impl Into<String>, kind: IssuerKind) -> Self {
+        Self {
+            name: name.into(),
+            default: false,
+            kind,
+        }
+    }
+}
+
+impl AcmeSection {
+    /// On the Let's Encrypt staging directory: set `production` for real certs.
+    pub fn new(contact: impl Into<String>, cache_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            contact: contact.into(),
+            cache_dir: cache_dir.into(),
+            production: false,
+        }
+    }
+}
+
+impl ClientEntry {
+    pub fn new(name: impl Into<String>, token: [u8; 32]) -> Self {
+        Self {
+            name: name.into(),
+            token,
+            balance: Balance::default(),
+        }
+    }
+}
+
+impl HostnameEntry {
+    pub fn new(host: impl Into<String>, client: impl Into<String>, tls_mode: TlsMode) -> Self {
+        Self {
+            host: host.into(),
+            client: client.into(),
+            tls_mode,
+            tls_cert_file: None,
+            tls_key_file: None,
+            issuer: None,
+            proxy_protocol: None,
+        }
+    }
+}
+
+impl UpstreamEntry {
+    /// To a local TCP address.
+    pub fn tcp(host: impl Into<String>, addr: SocketAddr, tls_mode: TlsMode) -> Self {
+        Self {
+            local_addr: Some(addr),
+            ..Self::empty(host.into(), tls_mode)
+        }
+    }
+
+    /// To a local Unix domain socket.
+    pub fn unix(host: impl Into<String>, path: impl Into<PathBuf>, tls_mode: TlsMode) -> Self {
+        Self {
+            local_socket: Some(path.into()),
+            ..Self::empty(host.into(), tls_mode)
+        }
+    }
+
+    /// To the internal upstream of this name.
+    pub fn internal(host: impl Into<String>, name: impl Into<String>, tls_mode: TlsMode) -> Self {
+        Self {
+            internal_listener: Some(name.into()),
+            ..Self::empty(host.into(), tls_mode)
+        }
+    }
+
+    fn empty(host: String, tls_mode: TlsMode) -> Self {
+        Self {
+            host,
+            local_addr: None,
+            local_socket: None,
+            internal_listener: None,
+            tls_mode,
+            tls_cert_file: None,
+            tls_key_file: None,
+            issuer: None,
+            proxy_protocol: None,
+        }
+    }
 }
 
 impl ServerConfig {
+    /// A config with no route yet: set the public fields to add some.
+    pub fn new(listen_addr: SocketAddr) -> Self {
+        Self {
+            listen_addr,
+            public_listen_addr: None,
+            tunnel_cert_dir: None,
+            clients: Vec::new(),
+            hostnames: Vec::new(),
+            acme: None,
+            tls_cert_file: None,
+            tls_key_file: None,
+            upstreams: Vec::new(),
+            max_public_connections: None,
+            error_502_file: None,
+            client_ca_file: None,
+            issuers: Vec::new(),
+        }
+    }
+
     pub fn from_toml_str(s: &str) -> Result<Self, ConfigError> {
         toml::from_str(s).map_err(|e| ConfigError::Parse(e.to_string()))
     }
@@ -244,6 +376,7 @@ impl ServerConfig {
             }
         }
         self.validate_upstream_targets()?;
+        self.validate_proxy_protocol()?;
         if let Some(u) = self
             .upstreams
             .iter()
@@ -282,6 +415,7 @@ impl ServerConfig {
             }
         }
         self.validate_upstream_targets()?;
+        self.validate_proxy_protocol()?;
         self.validate_host_patterns()?;
         self.validate_host_certs()?;
         self.validate_acme()?;
@@ -298,6 +432,31 @@ impl ServerConfig {
             ];
             if targets.into_iter().filter(|set| *set).count() != 1 {
                 return Err(ConfigError::UpstreamTarget(u.host.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// A `terminated` host shares its upstream connections between clients, so
+    /// a header written once per connection would name the wrong client.
+    fn validate_proxy_protocol(&self) -> Result<(), ConfigError> {
+        let hostnames = self
+            .hostnames
+            .iter()
+            .map(|h| (&h.host, h.tls_mode, h.proxy_protocol, false));
+        let upstreams = self.upstreams.iter().map(|u| {
+            let internal = u.internal_listener.is_some();
+            (&u.host, u.tls_mode, u.proxy_protocol, internal)
+        });
+        for (host, tls_mode, proxy_protocol, internal) in hostnames.chain(upstreams) {
+            if proxy_protocol.is_none() {
+                continue;
+            }
+            if tls_mode == TlsMode::Terminated {
+                return Err(ConfigError::ProxyProtocolTerminated(host.clone()));
+            }
+            if internal {
+                return Err(ConfigError::ProxyProtocolInternal(host.clone()));
             }
         }
         Ok(())

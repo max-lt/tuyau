@@ -93,30 +93,14 @@ async fn tls_offload_pipes_plaintext_to_cleartext_backend() {
     let backend = spawn_echo_backend().await;
 
     let dir = tempfile::TempDir::new().unwrap();
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![UpstreamEntry {
-            host: "db.example.com".into(),
-            local_addr: Some(backend),
-            local_socket: None,
-            internal_listener: None,
-            tls_mode: TlsMode::TlsOffload,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-        }],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![UpstreamEntry::tcp(
+        "db.example.com",
+        backend,
+        TlsMode::TlsOffload,
+    )];
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
 

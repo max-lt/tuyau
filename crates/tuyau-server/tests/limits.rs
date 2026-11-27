@@ -12,32 +12,15 @@ use tuyau_server::{ServerConfig, TlsMode, TunnelServer, UpstreamEntry};
 #[tokio::test]
 async fn public_connection_cap_sheds_excess() {
     let dir = TempDir::new().unwrap();
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        // A route must exist for the config to validate; the upstream is never
-        // dialed here (the test connections never send a ClientHello).
-        upstreams: vec![UpstreamEntry {
-            host: "front.example.com".into(),
-            local_addr: Some("127.0.0.1:9".parse().unwrap()),
-            local_socket: None,
-            internal_listener: None,
-            tls_mode: TlsMode::Passthrough,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-        }],
-        max_public_connections: Some(1),
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![UpstreamEntry::tcp(
+        "front.example.com",
+        "127.0.0.1:9".parse().unwrap(),
+        TlsMode::Passthrough,
+    )];
+    cfg.max_public_connections = Some(1);
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
 

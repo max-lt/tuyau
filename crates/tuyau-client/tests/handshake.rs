@@ -14,38 +14,16 @@ async fn spin_up_server() -> (TunnelServer, TempDir) {
 
 async fn spin_up_server_with(hostnames: Vec<HostnameEntry>) -> (TunnelServer, TempDir) {
     let dir = TempDir::new().unwrap();
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: None,
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-        upstreams: vec![],
-        clients: vec![ClientEntry {
-            name: "service-a".into(),
-            token: VALID_TOKEN,
-            balance: Default::default(),
-        }],
-        hostnames,
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.clients = vec![ClientEntry::new("service-a", VALID_TOKEN)];
+    cfg.hostnames = hostnames;
     let server = TunnelServer::start(cfg).await.unwrap();
     (server, dir)
 }
 
 fn host_entry(host: &str, tls_mode: TlsMode) -> HostnameEntry {
-    HostnameEntry {
-        host: host.into(),
-        client: "service-a".into(),
-        tls_mode,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }
+    HostnameEntry::new(host, "service-a", tls_mode)
 }
 
 async fn wait_active_hostnames(server: &TunnelServer, expected: Vec<String>) {
@@ -69,13 +47,7 @@ fn client_config_for(
     fingerprint: [u8; 32],
 ) -> ClientConfig {
     let port = server.local_addr().unwrap().port();
-    ClientConfig {
-        server_addr: format!("127.0.0.1:{port}"),
-        server_cert_fingerprint_sha256: fingerprint,
-        token,
-        client_name: "alice".into(),
-        ingress: vec![],
-    }
+    ClientConfig::new(format!("127.0.0.1:{port}"), fingerprint, token, "alice")
 }
 
 #[tokio::test]
@@ -129,13 +101,12 @@ async fn fails_on_unreachable_server() {
     let addr = sock.local_addr().unwrap();
     drop(sock);
 
-    let cfg = ClientConfig {
-        server_addr: format!("127.0.0.1:{}", addr.port()),
-        server_cert_fingerprint_sha256: [0u8; 32],
-        token: VALID_TOKEN,
-        client_name: "alice".into(),
-        ingress: vec![],
-    };
+    let cfg = ClientConfig::new(
+        format!("127.0.0.1:{}", addr.port()),
+        [0u8; 32],
+        VALID_TOKEN,
+        "alice",
+    );
 
     let err = TunnelClient::connect(cfg).await.unwrap_err();
 

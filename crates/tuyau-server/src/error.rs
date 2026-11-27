@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ServerError {
     #[error("config: {0}")]
     Config(#[from] ConfigError),
@@ -28,6 +29,7 @@ pub enum ServerError {
 }
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ConfigError {
     #[error("no clients configured")]
     NoClients,
@@ -52,6 +54,14 @@ pub enum ConfigError {
 
     #[error("upstream '{0}' sets internal_listener, which needs a program that embeds the server")]
     InternalListenerStatic(String),
+
+    #[error("'{0}' sets proxy_protocol, which needs tls_mode passthrough or tls_offload")]
+    ProxyProtocolTerminated(String),
+
+    #[error(
+        "upstream '{0}' sets proxy_protocol and internal_listener, which gets the client without it"
+    )]
+    ProxyProtocolInternal(String),
 
     #[error("'{0}' must set both tls_cert_file and tls_key_file, or neither")]
     HostCertPair(String),
@@ -85,6 +95,7 @@ pub enum ConfigError {
 }
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CertError {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),

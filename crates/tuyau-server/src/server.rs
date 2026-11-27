@@ -605,7 +605,7 @@ async fn handle_incoming(
                     }
 
                     let host_list: Vec<&str> =
-                        grant.hostnames.iter().map(|(h, _)| h.as_str()).collect();
+                        grant.hostnames.iter().map(|h| h.host.as_str()).collect();
 
                     for prev in routes.install(
                         grant.hostnames.clone(),
@@ -635,7 +635,7 @@ async fn handle_incoming(
                                     hostnames: grant
                                         .hostnames
                                         .iter()
-                                        .map(|(h, _)| h.clone())
+                                        .map(|h| h.host.clone())
                                         .collect(),
                                 },
                             );

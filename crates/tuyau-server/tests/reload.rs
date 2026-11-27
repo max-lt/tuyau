@@ -123,34 +123,16 @@ fn write_cert(dir: &Path, name: &str, host: &str) -> (PathBuf, PathBuf, Vec<u8>)
 }
 
 fn upstream(host: &str, backend: std::net::SocketAddr) -> UpstreamEntry {
-    UpstreamEntry {
-        host: host.into(),
-        local_addr: Some(backend),
-        local_socket: None,
-        internal_listener: None,
-        tls_mode: TlsMode::TlsOffload,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }
+    UpstreamEntry::tcp(host, backend, TlsMode::TlsOffload)
 }
 
 fn config(dir: &Path, upstreams: Vec<UpstreamEntry>, issuers: Vec<IssuerEntry>) -> ServerConfig {
-    ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers,
-    }
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.to_path_buf());
+    cfg.upstreams = upstreams;
+    cfg.issuers = issuers;
+    cfg
 }
 
 #[tokio::test]
@@ -204,13 +186,16 @@ async fn a_renewed_cert_file_is_served_after_a_reload() {
     let dir = tempfile::TempDir::new().unwrap();
     let echo = spawn_echo().await;
     let (cert_file, key_file, first) = write_cert(dir.path(), "origin", "a.test");
-    let issuers = vec![IssuerEntry {
-        name: "origin".into(),
-        default: true,
-        kind: IssuerKind::Imported {
-            cert_file,
-            key_file,
-        },
+    let issuers = vec![{
+        let mut issuer = IssuerEntry::new(
+            "origin",
+            IssuerKind::Imported {
+                cert_file,
+                key_file,
+            },
+        );
+        issuer.default = true;
+        issuer
     }];
     let routes = || vec![upstream("a.test", echo)];
 

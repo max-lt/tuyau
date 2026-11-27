@@ -37,16 +37,15 @@ async fn main() -> Result<()> {
 
     let acceptor = build_acceptor()?;
 
-    let cfg = ClientConfig {
-        server_addr: env::var("TUYAU_SERVER").context("TUYAU_SERVER")?,
-        server_cert_fingerprint_sha256: hex_32(&env::var("TUYAU_FINGERPRINT")?)?,
-        token: hex_32(&env::var("TUYAU_TOKEN")?)?,
-        client_name: hostname::get()
+    let cfg = ClientConfig::new(
+        env::var("TUYAU_SERVER").context("TUYAU_SERVER")?,
+        hex_32(&env::var("TUYAU_FINGERPRINT")?)?,
+        hex_32(&env::var("TUYAU_TOKEN")?)?,
+        hostname::get()
             .ok()
             .and_then(|h| h.into_string().ok())
             .unwrap_or_else(|| "embedded-passthrough".into()),
-        ingress: vec![], // we serve directly, not forwarding to a local port
-    };
+    );
 
     let tunnel = TunnelClient::connect(cfg).await?;
     tracing::info!("tunnel connected (passthrough); terminating TLS in-app");

@@ -39,6 +39,12 @@ a local service.
   MQTT… — so the backend never deals with certificates), or `passthrough`
   (server only peeks the SNI, raw TLS bytes flow over the tunnel — the server
   never sees plaintext).
+- **PROXY protocol**: `proxy_protocol = "v1"` or `"v2"` on a `passthrough`
+  or `tls_offload` hostname or upstream writes the PROXY protocol header
+  (HAProxy) before the first byte, so the upstream sees the address of the
+  public client. Through a tunnel, the header starts the stream, and the client
+  passes it to its upstream. Off by default: an upstream that does not expect
+  it fails each connection.
 - **Library-first client**: `tuyau-client` is a Rust crate. With the `axum`
   feature, swap a `TcpListener` for a `TunnelListener` in one line and serve
   your existing axum/hyper app through the tunnel. CLI is a thin wrapper

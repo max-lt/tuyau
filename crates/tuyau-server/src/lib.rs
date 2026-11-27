@@ -13,14 +13,15 @@ mod issuers;
 mod local_pool;
 mod meter;
 mod on_demand;
+mod proxy_protocol;
 mod public;
 mod routes;
 mod server;
 mod sni;
 
 pub use config::{
-    AcmeSection, Balance, ClientEntry, HostnameEntry, IssuerEntry, IssuerKind, ServerConfig,
-    TerminatedHost, TlsMode, UpstreamEntry,
+    AcmeSection, Balance, ClientEntry, HostnameEntry, IssuerEntry, IssuerKind, ProxyProtocol,
+    ServerConfig, TerminatedHost, TlsMode, UpstreamEntry,
 };
 pub use error::{CertError, ConfigError, ServerError};
 pub use issuers::{HostIssuer, IssuerChoice};
@@ -42,7 +43,7 @@ pub use server::TunnelServer;
 #[cfg(feature = "dynamic")]
 pub use async_trait::async_trait;
 #[cfg(feature = "dynamic")]
-pub use backend::{ClientGrant, RoutingBackend};
+pub use backend::{ClientGrant, GrantedHost, RoutingBackend};
 
 /// Live, metadata-only observability of connected tunnels, surfaced by
 /// [`TunnelServer::tunnels`] (snapshot) and [`TunnelServer::subscribe`] (event

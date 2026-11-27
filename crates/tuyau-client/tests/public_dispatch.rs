@@ -22,32 +22,19 @@ use tokio_rustls::TlsConnector;
 
 use tuyau_client::{ClientConfig, TunnelClient};
 use tuyau_server::{
-    Balance, ClientEntry, HostnameEntry, ServerConfig, TlsMode, TunnelServer, UpstreamEntry,
+    Balance, ClientEntry, HostnameEntry, ProxyProtocol, ServerConfig, TlsMode, TunnelServer,
+    UpstreamEntry,
 };
 
 const TOKEN: [u8; 32] = [0x42; 32];
 
 async fn spin_up_with_public(hostnames: Vec<HostnameEntry>) -> (TunnelServer, TempDir) {
     let dir = TempDir::new().unwrap();
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-        upstreams: vec![],
-        clients: vec![ClientEntry {
-            name: "service-a".into(),
-            token: TOKEN,
-            balance: Default::default(),
-        }],
-        hostnames,
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.clients = vec![ClientEntry::new("service-a", TOKEN)];
+    cfg.hostnames = hostnames;
     let server = TunnelServer::start(cfg).await.unwrap();
     (server, dir)
 }
@@ -60,13 +47,13 @@ async fn connect_tunnel_with(
     server: &TunnelServer,
     ingress: Vec<tuyau_client::IngressRule>,
 ) -> TunnelClient {
-    let cfg = ClientConfig {
-        server_addr: format!("127.0.0.1:{}", server.local_addr().unwrap().port()),
-        server_cert_fingerprint_sha256: server.cert_fingerprint(),
-        token: TOKEN,
-        client_name: "service-a".into(),
-        ingress,
-    };
+    let mut cfg = ClientConfig::new(
+        format!("127.0.0.1:{}", server.local_addr().unwrap().port()),
+        server.cert_fingerprint(),
+        TOKEN,
+        "service-a",
+    );
+    cfg.ingress = ingress;
     TunnelClient::connect(cfg).await.unwrap()
 }
 
@@ -135,14 +122,11 @@ async fn public_tls(
 
 #[tokio::test]
 async fn public_tls_dispatches_bytes_through_tunnel() {
-    let (server, _dir) = spin_up_with_public(vec![HostnameEntry {
-        host: "alpha.example.com".into(),
-        client: "service-a".into(),
-        tls_mode: TlsMode::Terminated,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }])
+    let (server, _dir) = spin_up_with_public(vec![HostnameEntry::new(
+        "alpha.example.com",
+        "service-a",
+        TlsMode::Terminated,
+    )])
     .await;
 
     let tunnel_client = connect_tunnel(&server).await;
@@ -186,14 +170,11 @@ async fn public_tls_dispatches_bytes_through_tunnel() {
 
 #[tokio::test]
 async fn public_tls_with_unknown_sni_is_dropped() {
-    let (server, _dir) = spin_up_with_public(vec![HostnameEntry {
-        host: "alpha.example.com".into(),
-        client: "service-a".into(),
-        tls_mode: TlsMode::Terminated,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }])
+    let (server, _dir) = spin_up_with_public(vec![HostnameEntry::new(
+        "alpha.example.com",
+        "service-a",
+        TlsMode::Terminated,
+    )])
     .await;
 
     let tunnel_client = connect_tunnel(&server).await;
@@ -296,22 +277,19 @@ async fn public_tls_passthrough_forwards_raw_tls() {
     let local_addr =
         spawn_local_tls_http("secure.example.com".to_string(), Arc::clone(&body)).await;
 
-    let (server, _dir) = spin_up_with_public(vec![HostnameEntry {
-        host: "secure.example.com".into(),
-        client: "service-a".into(),
-        tls_mode: TlsMode::Passthrough,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }])
+    let (server, _dir) = spin_up_with_public(vec![HostnameEntry::new(
+        "secure.example.com",
+        "service-a",
+        TlsMode::Passthrough,
+    )])
     .await;
 
     let tunnel = connect_tunnel_with(
         &server,
-        vec![tuyau_client::IngressRule {
-            host: "secure.example.com".into(),
-            local_addr: local_addr.to_string(),
-        }],
+        vec![tuyau_client::IngressRule::new(
+            "secure.example.com",
+            local_addr.to_string(),
+        )],
     )
     .await;
     let tunnel = Arc::new(tunnel);
@@ -348,30 +326,14 @@ async fn local_upstream_passthrough_forwards_to_local_service() {
     let local_addr = spawn_local_tls_http("front.example.com".to_string(), Arc::clone(&body)).await;
 
     let dir = TempDir::new().unwrap();
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-        clients: vec![], // front-only: no tunnel clients
-        hostnames: vec![],
-        upstreams: vec![UpstreamEntry {
-            host: "front.example.com".into(),
-            local_addr: Some(local_addr),
-            local_socket: None,
-            internal_listener: None,
-            tls_mode: TlsMode::Passthrough,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-        }],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![UpstreamEntry::tcp(
+        "front.example.com",
+        local_addr,
+        TlsMode::Passthrough,
+    )];
     let server = TunnelServer::start(cfg).await.unwrap();
 
     let public_addr = server.public_local_addr().unwrap();
@@ -440,30 +402,14 @@ async fn local_upstream_unix_socket_terminated_forwards_to_service() {
     spawn_local_http_unix(sock.clone(), Arc::clone(&body)).await;
 
     let cert_dir = TempDir::new().unwrap();
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(cert_dir.path().to_path_buf()),
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-        clients: vec![],
-        hostnames: vec![],
-        upstreams: vec![UpstreamEntry {
-            host: "front.example.com".into(),
-            local_addr: None,
-            local_socket: Some(sock),
-            internal_listener: None,
-            tls_mode: TlsMode::Terminated,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-        }],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(cert_dir.path().to_path_buf());
+    cfg.upstreams = vec![UpstreamEntry::unix(
+        "front.example.com",
+        sock,
+        TlsMode::Terminated,
+    )];
     let server = TunnelServer::start(cfg).await.unwrap();
 
     let public_addr = server.public_local_addr().unwrap();
@@ -529,22 +475,19 @@ async fn spawn_local_http(body: Arc<Vec<u8>>) -> SocketAddr {
 async fn end_to_end_http_request_through_tunnel() {
     let local_addr = spawn_local_http(Arc::new(b"tuyau works".to_vec())).await;
 
-    let (server, _dir) = spin_up_with_public(vec![HostnameEntry {
-        host: "alpha.example.com".into(),
-        client: "service-a".into(),
-        tls_mode: TlsMode::Terminated,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }])
+    let (server, _dir) = spin_up_with_public(vec![HostnameEntry::new(
+        "alpha.example.com",
+        "service-a",
+        TlsMode::Terminated,
+    )])
     .await;
 
     let tunnel = connect_tunnel_with(
         &server,
-        vec![tuyau_client::IngressRule {
-            host: "alpha.example.com".into(),
-            local_addr: local_addr.to_string(),
-        }],
+        vec![tuyau_client::IngressRule::new(
+            "alpha.example.com",
+            local_addr.to_string(),
+        )],
     )
     .await;
     let tunnel = Arc::new(tunnel);
@@ -590,14 +533,11 @@ async fn end_to_end_http_request_through_tunnel() {
 async fn tunnel_listener_yields_connection_with_metadata() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let (server, _dir) = spin_up_with_public(vec![HostnameEntry {
-        host: "alpha.example.com".into(),
-        client: "service-a".into(),
-        tls_mode: TlsMode::Terminated,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }])
+    let (server, _dir) = spin_up_with_public(vec![HostnameEntry::new(
+        "alpha.example.com",
+        "service-a",
+        TlsMode::Terminated,
+    )])
     .await;
 
     let tunnel = connect_tunnel(&server).await;
@@ -644,14 +584,11 @@ async fn axum_serves_through_tunnel_listener() {
     use axum::Router;
     use axum::routing::get;
 
-    let (server, _dir) = spin_up_with_public(vec![HostnameEntry {
-        host: "alpha.example.com".into(),
-        client: "service-a".into(),
-        tls_mode: TlsMode::Terminated,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }])
+    let (server, _dir) = spin_up_with_public(vec![HostnameEntry::new(
+        "alpha.example.com",
+        "service-a",
+        TlsMode::Terminated,
+    )])
     .await;
 
     let tunnel = connect_tunnel(&server).await;
@@ -721,22 +658,19 @@ fn http_body(resp: &[u8]) -> &[u8] {
 #[tokio::test]
 async fn serve_handles_multiple_sequential_requests() {
     let local_addr = spawn_local_http(Arc::new(b"req-ok".to_vec())).await;
-    let (server, _dir) = spin_up_with_public(vec![HostnameEntry {
-        host: "alpha.example.com".into(),
-        client: "service-a".into(),
-        tls_mode: TlsMode::Terminated,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }])
+    let (server, _dir) = spin_up_with_public(vec![HostnameEntry::new(
+        "alpha.example.com",
+        "service-a",
+        TlsMode::Terminated,
+    )])
     .await;
 
     let tunnel = connect_tunnel_with(
         &server,
-        vec![tuyau_client::IngressRule {
-            host: "alpha.example.com".into(),
-            local_addr: local_addr.to_string(),
-        }],
+        vec![tuyau_client::IngressRule::new(
+            "alpha.example.com",
+            local_addr.to_string(),
+        )],
     )
     .await;
     let tunnel = Arc::new(tunnel);
@@ -766,22 +700,19 @@ async fn serve_handles_multiple_sequential_requests() {
 #[tokio::test]
 async fn serve_handles_concurrent_public_connections() {
     let local_addr = spawn_local_http(Arc::new(b"concurrent".to_vec())).await;
-    let (server, _dir) = spin_up_with_public(vec![HostnameEntry {
-        host: "alpha.example.com".into(),
-        client: "service-a".into(),
-        tls_mode: TlsMode::Terminated,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }])
+    let (server, _dir) = spin_up_with_public(vec![HostnameEntry::new(
+        "alpha.example.com",
+        "service-a",
+        TlsMode::Terminated,
+    )])
     .await;
 
     let tunnel = connect_tunnel_with(
         &server,
-        vec![tuyau_client::IngressRule {
-            host: "alpha.example.com".into(),
-            local_addr: local_addr.to_string(),
-        }],
+        vec![tuyau_client::IngressRule::new(
+            "alpha.example.com",
+            local_addr.to_string(),
+        )],
     )
     .await;
     let tunnel = Arc::new(tunnel);
@@ -822,62 +753,27 @@ async fn multi_client_routing_keeps_hostnames_isolated() {
     let local_b = spawn_local_http(Arc::new(b"from-beta".to_vec())).await;
 
     let dir = TempDir::new().unwrap();
-    let server_cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-        upstreams: vec![],
-        clients: vec![
-            ClientEntry {
-                name: "alpha-srv".into(),
-                token: TOKEN_A,
-                balance: Default::default(),
-            },
-            ClientEntry {
-                name: "beta-srv".into(),
-                token: TOKEN_B,
-                balance: Default::default(),
-            },
-        ],
-        hostnames: vec![
-            HostnameEntry {
-                host: "alpha.example.com".into(),
-                client: "alpha-srv".into(),
-                tls_mode: TlsMode::Terminated,
-                tls_cert_file: None,
-                tls_key_file: None,
-                issuer: None,
-            },
-            HostnameEntry {
-                host: "beta.example.com".into(),
-                client: "beta-srv".into(),
-                tls_mode: TlsMode::Terminated,
-                tls_cert_file: None,
-                tls_key_file: None,
-                issuer: None,
-            },
-        ],
-    };
+    let mut server_cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    server_cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    server_cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    server_cfg.clients = vec![
+        ClientEntry::new("alpha-srv", TOKEN_A),
+        ClientEntry::new("beta-srv", TOKEN_B),
+    ];
+    server_cfg.hostnames = vec![
+        HostnameEntry::new("alpha.example.com", "alpha-srv", TlsMode::Terminated),
+        HostnameEntry::new("beta.example.com", "beta-srv", TlsMode::Terminated),
+    ];
     let server = TunnelServer::start(server_cfg).await.unwrap();
 
     let make_client = |token: [u8; 32], host: &str, local: SocketAddr| {
-        let cfg = ClientConfig {
-            server_addr: format!("127.0.0.1:{}", server.local_addr().unwrap().port()),
-            server_cert_fingerprint_sha256: server.cert_fingerprint(),
+        let mut cfg = ClientConfig::new(
+            format!("127.0.0.1:{}", server.local_addr().unwrap().port()),
+            server.cert_fingerprint(),
             token,
-            client_name: host.into(),
-            ingress: vec![tuyau_client::IngressRule {
-                host: host.into(),
-                local_addr: local.to_string(),
-            }],
-        };
+            host,
+        );
+        cfg.ingress = vec![tuyau_client::IngressRule::new(host, local.to_string())];
         async move { TunnelClient::connect(cfg).await.unwrap() }
     };
 
@@ -927,32 +823,17 @@ async fn round_robin_spreads_public_connections_across_tunnels() {
     // split one-per-tunnel — under last-write-wins the first tunnel would
     // instead be kicked and its accept_bi would error rather than yield.
     let dir = TempDir::new().unwrap();
-    let server_cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-        upstreams: vec![],
-        clients: vec![ClientEntry {
-            name: "service-a".into(),
-            token: TOKEN,
-            balance: Balance::RoundRobin,
-        }],
-        hostnames: vec![HostnameEntry {
-            host: "alpha.example.com".into(),
-            client: "service-a".into(),
-            tls_mode: TlsMode::Terminated,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-        }],
-    };
+    let mut client = ClientEntry::new("service-a", TOKEN);
+    client.balance = Balance::RoundRobin;
+    let mut server_cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    server_cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    server_cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    server_cfg.clients = vec![client];
+    server_cfg.hostnames = vec![HostnameEntry::new(
+        "alpha.example.com",
+        "service-a",
+        TlsMode::Terminated,
+    )];
     let server = TunnelServer::start(server_cfg).await.unwrap();
 
     // Both tunnels authenticate as the same client → both stay registered.
@@ -992,22 +873,19 @@ async fn large_payload_roundtrips_through_tunnel() {
     let expected = Arc::new(body);
     let local_addr = spawn_local_http(Arc::clone(&expected)).await;
 
-    let (server, _dir) = spin_up_with_public(vec![HostnameEntry {
-        host: "alpha.example.com".into(),
-        client: "service-a".into(),
-        tls_mode: TlsMode::Terminated,
-        tls_cert_file: None,
-        tls_key_file: None,
-        issuer: None,
-    }])
+    let (server, _dir) = spin_up_with_public(vec![HostnameEntry::new(
+        "alpha.example.com",
+        "service-a",
+        TlsMode::Terminated,
+    )])
     .await;
 
     let tunnel = connect_tunnel_with(
         &server,
-        vec![tuyau_client::IngressRule {
-            host: "alpha.example.com".into(),
-            local_addr: local_addr.to_string(),
-        }],
+        vec![tuyau_client::IngressRule::new(
+            "alpha.example.com",
+            local_addr.to_string(),
+        )],
     )
     .await;
     let tunnel = Arc::new(tunnel);
@@ -1031,5 +909,65 @@ async fn large_payload_roundtrips_through_tunnel() {
     assert_eq!(body, expected.as_slice(), "body content mismatch");
 
     serve_handle.abort();
+    server.shutdown().await;
+}
+
+fn proxied_host(tls_mode: TlsMode, version: ProxyProtocol) -> HostnameEntry {
+    let mut hostname = HostnameEntry::new("mail.example.com", "service-a", tls_mode);
+    hostname.proxy_protocol = Some(version);
+    hostname
+}
+
+#[tokio::test]
+async fn test_a_tunnel_stream_starts_with_the_v1_line_of_the_public_client() {
+    let (server, _dir) =
+        spin_up_with_public(vec![proxied_host(TlsMode::TlsOffload, ProxyProtocol::V1)]).await;
+    let tunnel_client = connect_tunnel(&server).await;
+    let public_addr = server.public_local_addr().unwrap();
+
+    let mut public_stream = public_tls(public_addr, "mail.example.com").await.unwrap();
+    let client = public_stream.get_ref().0.local_addr().unwrap();
+    public_stream.write_all(b"EHLO\r\n").await.unwrap();
+    let mut tunnel_stream = tokio::time::timeout(Duration::from_secs(5), tunnel_client.accept_bi())
+        .await
+        .unwrap()
+        .unwrap();
+    let line = format!(
+        "PROXY TCP4 127.0.0.1 127.0.0.1 {} {}\r\nEHLO\r\n",
+        client.port(),
+        public_addr.port()
+    );
+    let mut got = vec![0u8; line.len()];
+    tunnel_stream.recv.read_exact(&mut got).await.unwrap();
+
+    assert_eq!(got, line.as_bytes());
+    drop(public_stream);
+    tunnel_client.shutdown().await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_a_passthrough_tunnel_stream_starts_with_the_v2_header() {
+    let (server, _dir) =
+        spin_up_with_public(vec![proxied_host(TlsMode::Passthrough, ProxyProtocol::V2)]).await;
+    let tunnel_client = connect_tunnel(&server).await;
+    let public_addr = server.public_local_addr().unwrap();
+
+    // Nothing answers the handshake on the tunnel side
+    let handshake = tokio::spawn(public_tls(public_addr, "mail.example.com"));
+    let mut tunnel_stream = tokio::time::timeout(Duration::from_secs(5), tunnel_client.accept_bi())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut got = [0u8; 29];
+    tunnel_stream.recv.read_exact(&mut got).await.unwrap();
+
+    assert_eq!(&got[..12], b"\r\n\r\n\0\r\nQUIT\n");
+    assert_eq!(&got[12..16], &[0x21, 0x11, 0, 12]);
+    assert_eq!(&got[16..24], &[127, 0, 0, 1, 127, 0, 0, 1]);
+    assert_eq!(&got[26..28], &public_addr.port().to_be_bytes());
+    assert_eq!(got[28], 0x16, "the ClientHello follows the header");
+    handshake.abort();
+    tunnel_client.shutdown().await;
     server.shutdown().await;
 }

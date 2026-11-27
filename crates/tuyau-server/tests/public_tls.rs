@@ -78,16 +78,10 @@ fn upstream(
     tls_mode: TlsMode,
     cert: Option<(&std::path::Path, &std::path::Path)>,
 ) -> UpstreamEntry {
-    UpstreamEntry {
-        host: host.into(),
-        local_addr: Some(backend),
-        local_socket: None,
-        internal_listener: None,
-        tls_mode,
-        tls_cert_file: cert.map(|(cert, _)| cert.to_path_buf()),
-        tls_key_file: cert.map(|(_, key)| key.to_path_buf()),
-        issuer: None,
-    }
+    let mut upstream = UpstreamEntry::tcp(host, backend, tls_mode);
+    upstream.tls_cert_file = cert.map(|(cert, _)| cert.to_path_buf());
+    upstream.tls_key_file = cert.map(|(_, key)| key.to_path_buf());
+    upstream
 }
 
 #[tokio::test]
@@ -107,29 +101,18 @@ async fn a_hostname_with_its_own_cert_presents_it_and_the_others_get_the_default
     std::fs::write(&cert_file, own.pem()).unwrap();
     std::fs::write(&key_file, key.serialize_pem()).unwrap();
 
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![
-            upstream(
-                "own.example.com",
-                backend_addr,
-                TlsMode::TlsOffload,
-                Some((&cert_file, &key_file)),
-            ),
-            upstream("plain.example.com", backend_addr, TlsMode::TlsOffload, None),
-        ],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![
+        upstream(
+            "own.example.com",
+            backend_addr,
+            TlsMode::TlsOffload,
+            Some((&cert_file, &key_file)),
+        ),
+        upstream("plain.example.com", backend_addr, TlsMode::TlsOffload, None),
+    ];
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
 
@@ -212,29 +195,18 @@ async fn the_catch_all_passes_unknown_hosts_through_and_a_wildcard_serves_its_ce
     let tls_backend = spawn_tls_echo(&backend_cert, &backend_key).await;
     let plain_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
 
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![
-            upstream("*", tls_backend, TlsMode::Passthrough, None),
-            upstream(
-                "*.wild.test",
-                plain_backend.local_addr().unwrap(),
-                TlsMode::TlsOffload,
-                Some((&wild_cert, &wild_key)),
-            ),
-        ],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![
+        upstream("*", tls_backend, TlsMode::Passthrough, None),
+        upstream(
+            "*.wild.test",
+            plain_backend.local_addr().unwrap(),
+            TlsMode::TlsOffload,
+            Some((&wild_cert, &wild_key)),
+        ),
+    ];
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
 
@@ -351,24 +323,14 @@ async fn a_terminated_host_accepts_only_client_certs_signed_by_the_client_ca() {
     let (backend_cert, _, backend_key) = write_cert(dir.path(), "backend", "backend.test");
     let tls_backend = spawn_tls_echo(&backend_cert, &backend_key).await;
 
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![
-            upstream("app.test", spawn_echo().await, TlsMode::TlsOffload, None),
-            upstream("pass.test", tls_backend, TlsMode::Passthrough, None),
-        ],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: Some(ca_file),
-        issuers: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![
+        upstream("app.test", spawn_echo().await, TlsMode::TlsOffload, None),
+        upstream("pass.test", tls_backend, TlsMode::Passthrough, None),
+    ];
+    cfg.client_ca_file = Some(ca_file);
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
 
@@ -396,26 +358,16 @@ async fn a_client_ca_file_without_a_cert_stops_the_start() {
     let empty = dir.path().join("empty.pem");
     std::fs::write(&empty, "").unwrap();
 
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![upstream(
-            "app.test",
-            spawn_echo().await,
-            TlsMode::TlsOffload,
-            None,
-        )],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: Some(empty),
-        issuers: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+    cfg.upstreams = vec![upstream(
+        "app.test",
+        spawn_echo().await,
+        TlsMode::TlsOffload,
+        None,
+    )];
+    cfg.client_ca_file = Some(empty);
 
     assert!(TunnelServer::start(cfg).await.is_err());
 }
@@ -570,21 +522,11 @@ async fn start_terminated(
     backend: std::net::SocketAddr,
     client_ca_file: Option<std::path::PathBuf>,
 ) -> TunnelServer {
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![upstream("app.test", backend, TlsMode::Terminated, None)],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file,
-        issuers: vec![],
-    };
+    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+    cfg.tunnel_cert_dir = Some(dir.to_path_buf());
+    cfg.upstreams = vec![upstream("app.test", backend, TlsMode::Terminated, None)];
+    cfg.client_ca_file = client_ca_file;
 
     TunnelServer::start(cfg).await.unwrap()
 }
@@ -767,16 +709,11 @@ async fn each_terminated_host_gets_the_cert_of_its_issuer() {
     let mut dev = upstream("dev.test", echo, TlsMode::TlsOffload, None);
     dev.issuer = Some("dev".into());
 
-    let cfg = ServerConfig {
-        listen_addr: "127.0.0.1:0".parse().unwrap(),
-        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
-        tunnel_cert_dir: Some(dir.path().to_path_buf()),
-        clients: vec![],
-        hostnames: vec![],
-        acme: None,
-        tls_cert_file: None,
-        tls_key_file: None,
-        upstreams: vec![
+    let cfg = {
+        let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
+        cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
+        cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
+        cfg.upstreams = vec![
             upstream("app.test", echo, TlsMode::TlsOffload, None),
             upstream("*.wild.test", echo, TlsMode::TlsOffload, None),
             upstream(
@@ -786,25 +723,22 @@ async fn each_terminated_host_gets_the_cert_of_its_issuer() {
                 Some((&own_cert, &own_key)),
             ),
             dev,
-        ],
-        max_public_connections: None,
-        error_502_file: None,
-        client_ca_file: None,
-        issuers: vec![
-            IssuerEntry {
-                name: "home".into(),
-                default: true,
-                kind: IssuerKind::LocalCa {
-                    cert_file: ca_file,
-                    key_file: ca_key_file,
-                },
+        ];
+        cfg.issuers = vec![
+            {
+                let mut issuer = IssuerEntry::new(
+                    "home",
+                    IssuerKind::LocalCa {
+                        cert_file: ca_file,
+                        key_file: ca_key_file,
+                    },
+                );
+                issuer.default = true;
+                issuer
             },
-            IssuerEntry {
-                name: "dev".into(),
-                default: false,
-                kind: IssuerKind::SelfSigned,
-            },
-        ],
+            IssuerEntry::new("dev", IssuerKind::SelfSigned),
+        ];
+        cfg
     };
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
