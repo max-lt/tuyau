@@ -38,8 +38,16 @@ struct OneToken {
 impl RoutingBackend for OneToken {
     async fn admit(&self, token: &[u8; 32]) -> Option<ClientGrant> {
         (token == &self.token).then(|| {
-            let host = GrantedHost::new(self.host.clone(), TlsMode::Passthrough);
-            ClientGrant::new("dyn", Balance::RoundRobin, vec![host])
+            let host = GrantedHost {
+                host: self.host.clone(),
+                tls_mode: TlsMode::Passthrough,
+                ..Default::default()
+            };
+            ClientGrant {
+                client_name: "dyn".into(),
+                balance: Balance::RoundRobin,
+                hostnames: vec![host],
+            }
         })
     }
 }
@@ -47,10 +55,12 @@ impl RoutingBackend for OneToken {
 /// Dynamic config: `clients` / `hostnames` are owned by the backend, so they are
 /// left empty here (which static mode would reject).
 fn dyn_cfg(dir: &TempDir) -> ServerConfig {
-    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
-    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
-    cfg
+    ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+        tunnel_cert_dir: Some(dir.path().to_path_buf()),
+        ..Default::default()
+    }
 }
 
 #[tokio::test]
@@ -110,12 +120,16 @@ impl RoutingBackend for TwoTenants {
             0xBB => "bob",
             _ => return None,
         };
-        let host = GrantedHost::new("shop.example", TlsMode::Terminated);
-        Some(ClientGrant::new(
-            client_name,
-            Balance::RoundRobin,
-            vec![host],
-        ))
+        let host = GrantedHost {
+            host: "shop.example".into(),
+            tls_mode: TlsMode::Terminated,
+            ..Default::default()
+        };
+        Some(ClientGrant {
+            client_name: client_name.into(),
+            balance: Balance::RoundRobin,
+            hostnames: vec![host],
+        })
     }
 }
 

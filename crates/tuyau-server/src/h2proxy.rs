@@ -38,6 +38,8 @@ use hyper::header::{
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+
+use crate::client_ca::set_cert_headers;
 use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional};
 
 use crate::config::TlsMode;
@@ -82,6 +84,16 @@ static X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 static X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 static CF_CONNECTING_IP: HeaderName = HeaderName::from_static("cf-connecting-ip");
 
+/// The client of a terminated connection, as each of its requests tells it
+/// to the upstream.
+#[derive(Clone)]
+pub(crate) struct Caller {
+    pub(crate) peer: SocketAddr,
+    pub(crate) client: Client,
+    /// The `X-Client-Cert-*` headers.
+    pub(crate) cert: Arc<Vec<(HeaderName, HeaderValue)>>,
+}
+
 /// Whether the client of a connection is a proxy that the server trusts to
 /// give the address of its own client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,12 +135,12 @@ pub(crate) async fn serve_h2<S>(
     routes: RoutingTable,
     pool: LocalPool,
     sni: String,
-    peer: SocketAddr,
-    client: Client,
+    caller: Caller,
     error_502: Arc<str>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let peer = caller.peer;
     let io = TokioIo::new(tls_stream);
     let service = service_fn(move |req| {
         proxy(
@@ -136,8 +148,7 @@ pub(crate) async fn serve_h2<S>(
             routes.clone(),
             pool.clone(),
             sni.clone(),
-            peer,
-            client,
+            caller.clone(),
             error_502.clone(),
         )
     });
@@ -164,12 +175,12 @@ pub(crate) async fn serve_h1<S>(
     routes: RoutingTable,
     pool: LocalPool,
     sni: String,
-    peer: SocketAddr,
-    client: Client,
+    caller: Caller,
     error_502: Arc<str>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let peer = caller.peer;
     let io = TokioIo::new(tls_stream);
     let service = service_fn(move |req| {
         proxy(
@@ -177,8 +188,7 @@ pub(crate) async fn serve_h1<S>(
             routes.clone(),
             pool.clone(),
             sni.clone(),
-            peer,
-            client,
+            caller.clone(),
             error_502.clone(),
         )
     });
@@ -200,11 +210,12 @@ async fn proxy(
     routes: RoutingTable,
     pool: LocalPool,
     sni: String,
-    peer: SocketAddr,
-    client: Client,
+    caller: Caller,
     error_502: Arc<str>,
 ) -> Result<Response<ProxyBody>, hyper::Error> {
-    set_client_address(req.headers_mut(), peer, client);
+    let peer = caller.peer;
+    set_client_address(req.headers_mut(), peer, caller.client);
+    set_cert_headers(req.headers_mut(), &caller.cert);
 
     match routes.lookup(&sni) {
         Some(Route::Tunnel(entry)) => {

@@ -127,12 +127,14 @@ fn upstream(host: &str, backend: std::net::SocketAddr) -> UpstreamEntry {
 }
 
 fn config(dir: &Path, upstreams: Vec<UpstreamEntry>, issuers: Vec<IssuerEntry>) -> ServerConfig {
-    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
-    cfg.tunnel_cert_dir = Some(dir.to_path_buf());
-    cfg.upstreams = upstreams;
-    cfg.issuers = issuers;
-    cfg
+    ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+        tunnel_cert_dir: Some(dir.to_path_buf()),
+        upstreams,
+        issuers,
+        ..Default::default()
+    }
 }
 
 #[tokio::test]
@@ -187,15 +189,14 @@ async fn a_renewed_cert_file_is_served_after_a_reload() {
     let echo = spawn_echo().await;
     let (cert_file, key_file, first) = write_cert(dir.path(), "origin", "a.test");
     let issuers = vec![{
-        let mut issuer = IssuerEntry::new(
-            "origin",
-            IssuerKind::Imported {
+        IssuerEntry {
+            name: "origin".into(),
+            kind: IssuerKind::Imported {
                 cert_file,
                 key_file,
             },
-        );
-        issuer.default = true;
-        issuer
+            default: true,
+        }
     }];
     let routes = || vec![upstream("a.test", echo)];
 

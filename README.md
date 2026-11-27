@@ -88,6 +88,15 @@ a local service.
 - **Client cert check**: `client_ca_file` makes the hosts tuyau terminates
   accept only clients with a cert signed by that CA, e.g. Cloudflare
   Authenticated Origin Pulls, so nobody bypasses the proxy.
+- **Mutual TLS per host**: a `terminated` or `tls_offload` host with
+  `client_ca = "<name>"` asks for a client cert signed by a `[[client_cas]]`
+  entry. `client_auth = "required"` (default) closes a connection without a
+  good cert; `"optional"` lets it in. An HTTP upstream gets
+  `X-Client-Cert-Verified` (`SUCCESS` or `NONE`), `-Subject`, `-Issuer`,
+  `-Serial` and `-Fingerprint` (SHA-256 of the cert); the server removes the
+  ones the client sent, on every terminated host. A host with `client_ca` does
+  not take `client_ca_file`. With the `dynamic` feature, `set_client_cas`
+  replaces the CAs and `TerminatedHost` names one.
 - **Client address**: on a `terminated` host, each HTTP request reaches the
   backend with `X-Real-IP` and `X-Forwarded-For` set to the client address.
   When the connection passed the `client_ca_file` check, that address comes
@@ -129,6 +138,18 @@ docker build -t tuyau .
 Embedding the client as a library: add `tuyau-client` as a dependency and
 enable the `axum` feature for the [`axum::serve`](#3-or-embed-it-in-your-axum-app)
 adapter.
+
+Features of `tuyau-server`:
+
+| Feature | Default | Gives |
+|---------|---------|-------|
+| `mtls` | yes | `client_cas` and `client_ca` (mutual TLS per host) |
+| `proxy-protocol` | yes | `proxy_protocol` on a host |
+| `dynamic` | no | `RoutingBackend`, `start_with` and the runtime setters, for an embedder |
+| `axum` | no | `InternalListener` as an `axum::serve::Listener` (implies `dynamic`) |
+
+A build without `mtls` or `proxy-protocol` refuses a config that sets their
+keys. `TunnelServer::capabilities()` tells an embedder which ones it has.
 
 ## Quick start
 

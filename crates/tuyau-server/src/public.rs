@@ -39,7 +39,8 @@ use tokio_util::sync::CancellationToken;
 
 use tuyau_protocol::{DataStreamHeader, FrameCodec};
 
-use crate::config::{ProxyProtocol, TlsMode};
+use crate::client_ca::{Policy, cert_headers};
+use crate::config::{ClientAuth, ProxyProtocol, TlsMode};
 use crate::error::ServerError;
 use crate::meter::{Meter, Metered};
 use crate::routes::{Route, RouteEntry, RoutingTable, UpstreamTarget};
@@ -128,28 +129,8 @@ pub(crate) enum ClientCert {
     SignedBy(Arc<rustls::RootCertStore>),
 }
 
-/// The TLS config of the public listener, and whether a terminated host
-/// requires a client cert.
-#[derive(Clone)]
-pub(crate) struct PublicTls {
-    config: Arc<RustlsServerConfig>,
-    needs_client_cert: bool,
-}
-
-impl PublicTls {
-    pub(crate) fn new(
-        cert_resolver: Arc<dyn ResolvesServerCert>,
-        client_cert: ClientCert,
-    ) -> Result<Self, ServerError> {
-        let needs_client_cert = matches!(client_cert, ClientCert::SignedBy(_));
-        let config = build_rustls_config(cert_resolver, client_cert)?;
-
-        Ok(Self {
-            config: Arc::new(config),
-            needs_client_cert,
-        })
-    }
-}
+/// The TLS configs of the public listener, by host.
+pub(crate) type PublicTls = Arc<crate::client_ca::ClientCas>;
 
 pub(crate) struct PublicListenerHandle {
     pub local_addr: SocketAddr,
@@ -178,7 +159,7 @@ pub(crate) async fn start(
     Ok(PublicListenerHandle { local_addr, join })
 }
 
-fn build_rustls_config(
+pub(crate) fn build_rustls_config(
     cert_resolver: Arc<dyn ResolvesServerCert>,
     client_cert: ClientCert,
 ) -> Result<RustlsServerConfig, ServerError> {
@@ -306,17 +287,32 @@ async fn accept_loop(
     }
 }
 
+/// What a terminated connection checks of the client cert after the handshake.
+#[derive(Clone, Copy)]
+enum CertCheck {
+    /// `proxy`: `client_ca_file` is set, the client must send a cert.
+    ServerWide {
+        proxy: bool,
+    },
+    Mutual(ClientAuth),
+}
+
 /// The two ends of a public connection.
 #[derive(Clone, Copy)]
 struct Ends {
     peer: SocketAddr,
     /// The address of the public listener that took the connection.
+    #[cfg_attr(not(feature = "proxy-protocol"), allow(dead_code))]
     local: SocketAddr,
 }
 
 impl Ends {
+    /// Without the `proxy-protocol` feature, no route has a version.
     fn proxy_header(self, version: Option<ProxyProtocol>) -> Option<Vec<u8>> {
-        version.map(|v| v.header(self.peer, self.local))
+        #[cfg(feature = "proxy-protocol")]
+        return version.map(|v| v.header(self.peer, self.local));
+        #[cfg(not(feature = "proxy-protocol"))]
+        version.and(None)
     }
 }
 
@@ -358,6 +354,14 @@ where
     //    cert is for the domain, independent of any agent). Only a *real* request
     //    then continues to the live backend.
     if routes.is_terminated(&sni) {
+        let (config, cert_check) = match tls.policy(&sni) {
+            Policy::ServerWide { config, proxy } => (config, CertCheck::ServerWide { proxy }),
+            Policy::Mutual { config, auth } => (config, CertCheck::Mutual(auth)),
+            Policy::UnknownCa(ca) => {
+                tracing::warn!(peer = %peer, sni = %sni, client_ca = %ca, "unknown client CA, closing");
+                return Ok(());
+            }
+        };
         let acceptor = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), prefixed);
         let start_handshake = match tokio::time::timeout(TLS_ACCEPT_TIMEOUT, acceptor).await {
             Ok(Ok(sh)) => sh,
@@ -370,7 +374,7 @@ where
                 return Ok(());
             }
         };
-        let tls_stream = match start_handshake.into_stream(tls.config).await {
+        let tls_stream = match start_handshake.into_stream(config).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(peer = %peer, sni = %sni, error = %e, "TLS handshake failed");
@@ -387,10 +391,29 @@ where
         }
 
         // rustls verified a cert that the client sent; this refuses no cert
-        if tls.needs_client_cert && tls_stream.get_ref().1.peer_certificates().is_none() {
-            tracing::warn!(peer = %peer, sni = %sni, "no client cert, closing");
-            return Ok(());
-        }
+        let chain = tls_stream.get_ref().1.peer_certificates();
+        let (client, cert) = match cert_check {
+            CertCheck::ServerWide { proxy: true } if chain.is_none() => {
+                tracing::warn!(peer = %peer, sni = %sni, "no client cert, closing");
+                return Ok(());
+            }
+            CertCheck::ServerWide { proxy: true } => (crate::h2proxy::Client::Proxy, Vec::new()),
+            CertCheck::ServerWide { proxy: false } => (crate::h2proxy::Client::Direct, Vec::new()),
+            CertCheck::Mutual(ClientAuth::Optional) => {
+                (crate::h2proxy::Client::Direct, cert_headers(chain))
+            }
+            CertCheck::Mutual(_) if chain.is_none() => {
+                tracing::warn!(peer = %peer, sni = %sni, "no client cert, closing");
+                return Ok(());
+            }
+            CertCheck::Mutual(_) => (crate::h2proxy::Client::Direct, cert_headers(chain)),
+        };
+        let mutual = matches!(cert_check, CertCheck::Mutual(_));
+        let caller = crate::h2proxy::Caller {
+            peer,
+            client,
+            cert: Arc::new(cert),
+        };
 
         // tls_offload mode: TLS is terminated (cert = ours), but the protocol
         // on top is NOT HTTP — byte-pipe the plaintext straight to the backend,
@@ -399,11 +422,6 @@ where
         // per-protocol code. (A client that offers a non-matching ALPN gets a
         // fatal NoApplicationProtocol from rustls; offload clients send none.)
         let offload = routes.is_offload(&sni);
-
-        let client = match tls.needs_client_cert {
-            true => crate::h2proxy::Client::Proxy,
-            false => crate::h2proxy::Client::Direct,
-        };
 
         // h2 negotiated → can't byte-pipe (the backend speaks h1). Terminate h2
         // and reverse-proxy each request to the backend as h1. Never for offload
@@ -415,8 +433,7 @@ where
                 routes.clone(),
                 pool,
                 sni.clone(),
-                peer,
-                client,
+                caller.clone(),
                 error_502.clone(),
             )
             .await;
@@ -424,9 +441,10 @@ where
         }
 
         // An upstream entry is HTTP, so a client without ALPN is h1 too, or it
-        // could pass its own X-Real-IP through a byte-pipe
+        // could pass its own X-Real-IP through a byte-pipe; the same for the
+        // X-Client-Cert-* headers of a host with a client CA
         let h1 = alpn == Some(b"http/1.1".as_slice())
-            || (alpn.is_none() && routes.routes_to_upstream(&sni));
+            || (alpn.is_none() && (mutual || routes.routes_to_upstream(&sni)));
 
         if !offload && h1 {
             tracing::info!(peer = %peer, sni = %sni, "public connection routed (terminated, h1)");
@@ -435,8 +453,7 @@ where
                 routes.clone(),
                 pool,
                 sni.clone(),
-                peer,
-                client,
+                caller.clone(),
                 error_502.clone(),
             )
             .await;

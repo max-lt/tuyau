@@ -93,14 +93,17 @@ async fn tls_offload_pipes_plaintext_to_cleartext_backend() {
     let backend = spawn_echo_backend().await;
 
     let dir = tempfile::TempDir::new().unwrap();
-    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
-    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
-    cfg.upstreams = vec![UpstreamEntry::tcp(
-        "db.example.com",
-        backend,
-        TlsMode::TlsOffload,
-    )];
+    let cfg = ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+        tunnel_cert_dir: Some(dir.path().to_path_buf()),
+        upstreams: vec![UpstreamEntry::tcp(
+            "db.example.com",
+            backend,
+            TlsMode::TlsOffload,
+        )],
+        ..Default::default()
+    };
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
 

@@ -1,7 +1,9 @@
 //! Tuyau server: QUIC listener, cert handling, token validation.
 
 mod backend;
+mod capabilities;
 mod cert;
+mod client_ca;
 mod config;
 mod control;
 mod coverage;
@@ -19,9 +21,10 @@ mod routes;
 mod server;
 mod sni;
 
+pub use capabilities::Capabilities;
 pub use config::{
-    AcmeSection, Balance, ClientEntry, HostnameEntry, IssuerEntry, IssuerKind, ProxyProtocol,
-    ServerConfig, TerminatedHost, TlsMode, UpstreamEntry,
+    AcmeSection, Balance, ClientAuth, ClientCaEntry, ClientEntry, HostnameEntry, IssuerEntry,
+    IssuerKind, ProxyProtocol, ServerConfig, TerminatedHost, TlsMode, UpstreamEntry,
 };
 pub use error::{CertError, ConfigError, ServerError};
 pub use issuers::{HostIssuer, IssuerChoice};

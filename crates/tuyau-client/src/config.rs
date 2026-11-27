@@ -2,8 +2,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::error::ConfigError;
 
-#[derive(Debug, Clone, Deserialize)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ClientConfig {
     pub server_addr: String,
     #[serde(deserialize_with = "deserialize_hex_32")]
@@ -17,39 +16,13 @@ pub struct ClientConfig {
     pub ingress: Vec<IngressRule>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct IngressRule {
     pub host: String,
     pub local_addr: String,
 }
 
-impl IngressRule {
-    pub fn new(host: impl Into<String>, local_addr: impl Into<String>) -> Self {
-        Self {
-            host: host.into(),
-            local_addr: local_addr.into(),
-        }
-    }
-}
-
 impl ClientConfig {
-    /// A config with no ingress rule: set `ingress` to add some.
-    pub fn new(
-        server_addr: impl Into<String>,
-        server_cert_fingerprint_sha256: [u8; 32],
-        token: [u8; 32],
-        client_name: impl Into<String>,
-    ) -> Self {
-        Self {
-            server_addr: server_addr.into(),
-            server_cert_fingerprint_sha256,
-            token,
-            client_name: client_name.into(),
-            ingress: Vec::new(),
-        }
-    }
-
     pub fn from_toml_str(s: &str) -> Result<Self, ConfigError> {
         let cfg: ClientConfig = toml::from_str(s).map_err(|e| ConfigError::Parse(e.to_string()))?;
         cfg.validate()?;

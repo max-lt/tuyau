@@ -2,6 +2,7 @@
 //! first byte to an upstream that asks for it, so the upstream sees the public
 //! client instead of tuyau.
 
+#[cfg(feature = "proxy-protocol")]
 use std::net::{IpAddr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
@@ -17,13 +18,18 @@ pub enum ProxyProtocol {
     V2,
 }
 
+#[cfg(feature = "proxy-protocol")]
 const V2_SIGNATURE: [u8; 12] = *b"\r\n\r\n\0\r\nQUIT\n";
 
+#[cfg(feature = "proxy-protocol")]
 /// Version 2, command PROXY.
 const V2_PROXY: u8 = 0x21;
+#[cfg(feature = "proxy-protocol")]
 const V2_TCP4: u8 = 0x11;
+#[cfg(feature = "proxy-protocol")]
 const V2_TCP6: u8 = 0x21;
 
+#[cfg(feature = "proxy-protocol")]
 impl ProxyProtocol {
     /// The header of a connection from `source` to `destination`, the public
     /// listener that took it.
@@ -36,6 +42,7 @@ impl ProxyProtocol {
     }
 }
 
+#[cfg(feature = "proxy-protocol")]
 /// Both addresses in one family, as both versions need: IPv4 when both are
 /// IPv4 or IPv4-mapped, else IPv6.
 fn same_family(source: SocketAddr, destination: SocketAddr) -> (SocketAddr, SocketAddr) {
@@ -52,6 +59,7 @@ fn same_family(source: SocketAddr, destination: SocketAddr) -> (SocketAddr, Sock
     (map(source), map(destination))
 }
 
+#[cfg(feature = "proxy-protocol")]
 fn v1(source: SocketAddr, destination: SocketAddr) -> Vec<u8> {
     let family = if source.is_ipv4() { "TCP4" } else { "TCP6" };
     format!(
@@ -64,6 +72,7 @@ fn v1(source: SocketAddr, destination: SocketAddr) -> Vec<u8> {
     .into_bytes()
 }
 
+#[cfg(feature = "proxy-protocol")]
 fn v2(source: SocketAddr, destination: SocketAddr) -> Vec<u8> {
     let mut header = V2_SIGNATURE.to_vec();
     header.push(V2_PROXY);
@@ -87,7 +96,7 @@ fn v2(source: SocketAddr, destination: SocketAddr) -> Vec<u8> {
     header
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "proxy-protocol"))]
 mod tests {
     use super::*;
 

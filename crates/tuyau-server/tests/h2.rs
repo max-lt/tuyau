@@ -158,14 +158,17 @@ async fn h2_browser_reaches_h1_backend() {
     let backend = spawn_h1_backend().await;
 
     let dir = tempfile::TempDir::new().unwrap();
-    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
-    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
-    cfg.upstreams = vec![UpstreamEntry::tcp(
-        "front.example.com",
-        backend,
-        TlsMode::Terminated,
-    )];
+    let cfg = ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+        tunnel_cert_dir: Some(dir.path().to_path_buf()),
+        upstreams: vec![UpstreamEntry::tcp(
+            "front.example.com",
+            backend,
+            TlsMode::Terminated,
+        )],
+        ..Default::default()
+    };
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
 
@@ -226,10 +229,13 @@ async fn start_terminated_upstream(
     upstream: UpstreamEntry,
 ) -> (TunnelServer, std::net::SocketAddr) {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
-    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
-    cfg.upstreams = vec![upstream];
+    let cfg = ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+        tunnel_cert_dir: Some(dir.path().to_path_buf()),
+        upstreams: vec![upstream],
+        ..Default::default()
+    };
     let server = TunnelServer::start(cfg).await.unwrap();
     let public = server.public_local_addr().unwrap();
     (server, public)

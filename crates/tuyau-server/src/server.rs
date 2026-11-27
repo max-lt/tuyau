@@ -14,9 +14,10 @@ use tuyau_protocol::{ALPN, FrameCodec, Hello, HelloResponse};
 
 use crate::backend::{RoutingBackend, StaticBackend};
 use crate::cert::{self, CertMaterial};
+use crate::client_ca::ClientCas;
 use crate::config::ServerConfig;
 #[cfg(feature = "dynamic")]
-use crate::config::{IssuerEntry, TerminatedHost};
+use crate::config::{ClientCaEntry, IssuerEntry, TerminatedHost};
 use crate::control::{Control, TunnelInfo};
 use crate::error::ServerError;
 use crate::host_certs::{HostCertResolver, HostCerts};
@@ -66,6 +67,8 @@ pub struct TunnelServer {
     issuers: Option<Arc<Issuers>>,
     // The certs of the entries with a cert file, before the issuers
     host_certs: Option<Arc<HostCertResolver>>,
+    // The client CAs of the public listener and the hosts that ask for them
+    client_cas: Option<Arc<ClientCas>>,
     mode: Mode,
     fixed: Fixed,
     internal: Internal,
@@ -168,6 +171,10 @@ impl TunnelServer {
             Some(issuers) => Some(issuers.prepare(config.effective_issuers())?),
             None => None,
         };
+        let client_cas = match &self.client_cas {
+            Some(cas) => Some(cas.prepare(&config.client_cas)?),
+            None => None,
+        };
 
         if Fixed::of(&config) != self.fixed {
             tracing::warn!(
@@ -185,6 +192,11 @@ impl TunnelServer {
 
         if let (Some(resolver), Some(certs)) = (&self.host_certs, host_certs) {
             resolver.replace(certs);
+        }
+
+        if let (Some(cas), Some(prepared)) = (&self.client_cas, client_cas) {
+            cas.replace(prepared);
+            cas.set_config_hosts(&config);
         }
 
         if let (Some(issuers), Some(prepared)) = (&self.issuers, prepared) {
@@ -230,7 +242,9 @@ impl TunnelServer {
 
         // Optional public listener, only spawned if configured. A host with a
         // cert file serves it; the others take the cert of their issuer.
-        let (public_addr, public_handle, issuers, host_certs) = match config.public_listen_addr {
+        let (public_addr, public_handle, issuers, host_certs, client_cas) = match config
+            .public_listen_addr
+        {
             Some(addr) => {
                 let host_certs = HostCerts::load(&config)?;
                 let issuers = Arc::new(Issuers::new(&config, cancel.clone())?);
@@ -259,7 +273,8 @@ impl TunnelServer {
                     },
                     None => Arc::from(public::DEFAULT_502_HTML),
                 };
-                let tls = public::PublicTls::new(resolver, client_cert)?;
+                let tls = Arc::new(ClientCas::new(resolver, client_cert, &config)?);
+                let client_cas = tls.clone();
                 let handle = public::start(
                     addr,
                     tls,
@@ -284,9 +299,10 @@ impl TunnelServer {
                     Some(handle.join),
                     Some(issuers),
                     Some(host_certs),
+                    Some(client_cas),
                 )
             }
-            None => (None, None, None, None),
+            None => (None, None, None, None, None),
         };
 
         let control = Control::new();
@@ -317,6 +333,7 @@ impl TunnelServer {
             public_handle,
             issuers,
             host_certs,
+            client_cas,
             mode,
             fixed: Fixed::of(&config),
             internal,
@@ -416,6 +433,9 @@ impl TunnelServer {
             .iter()
             .filter_map(|h| Some((h.host.clone(), h.issuer.clone()?)))
             .collect();
+        if let Some(cas) = &self.client_cas {
+            cas.set_dynamic_hosts(&hosts);
+        }
         self.routes
             .set_terminated(hosts.into_iter().map(|h| h.host).collect());
 
@@ -457,6 +477,21 @@ impl TunnelServer {
         Ok(())
     }
 
+    /// Replace the client CAs that the hosts name with `client_ca`. On an
+    /// error (a file that does not load) nothing changes. A host that names a
+    /// CA the server does not have refuses its connections. Behind the
+    /// `dynamic` feature.
+    #[cfg(feature = "dynamic")]
+    pub fn set_client_cas(&self, entries: Vec<ClientCaEntry>) -> Result<(), ServerError> {
+        let Some(cas) = &self.client_cas else {
+            return Ok(());
+        };
+
+        let prepared = cas.prepare(&entries)?;
+        cas.replace(prepared);
+        Ok(())
+    }
+
     pub async fn shutdown(self) {
         self.cancel.cancel();
         self.internal.clear();
@@ -479,6 +514,9 @@ fn check_files(config: &ServerConfig) -> Result<(), ServerError> {
 
     if let Some(path) = &config.client_ca_file {
         cert::load_roots(path)?;
+    }
+    for ca in &config.client_cas {
+        cert::load_roots(&ca.cert_file)?;
     }
 
     Ok(())

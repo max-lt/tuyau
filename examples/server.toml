@@ -128,6 +128,23 @@ tls_mode = "passthrough"
 # local_addr = "127.0.0.1:18880"
 # tls_cert_file = "/etc/tuyau/example.org.pem"
 # tls_key_file  = "/etc/tuyau/example.org.key"
+#
+# Mutual TLS per host: a terminated or tls_offload host asks for a client cert
+# signed by a CA of [[client_cas]]. `client_auth` is "required" (default: a
+# client without a good cert is closed) or "optional". An HTTP upstream gets
+# X-Client-Cert-Verified (SUCCESS or NONE), -Subject, -Issuer, -Serial and
+# -Fingerprint; the server drops the ones the client sent.
+#
+# [[client_cas]]
+# name = "home"
+# cert_file = "/etc/tuyau/home-root.pem"
+#
+# [[upstreams]]
+# host = "admin.example.org"
+# local_addr = "127.0.0.1:3110"
+# tls_mode = "terminated"
+# client_ca = "home"
+# client_auth = "optional"
 
 # Cert issuers: the cert source of each terminated hostname. An entry names
 # one with `issuer = "..."`; the others take the issuer whose cert covers them

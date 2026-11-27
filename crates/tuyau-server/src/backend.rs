@@ -6,31 +6,15 @@ use crate::config::{Balance, ClientEntry, HostnameEntry, ProxyProtocol, ServerCo
 
 /// What the core needs to admit a client tunnel: who it is, how to balance
 /// several tunnels of that identity, and which hostnames it serves.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default)]
 pub struct ClientGrant {
     pub client_name: String,
     pub balance: Balance,
     pub hostnames: Vec<GrantedHost>,
 }
 
-impl ClientGrant {
-    pub fn new(
-        client_name: impl Into<String>,
-        balance: Balance,
-        hostnames: Vec<GrantedHost>,
-    ) -> Self {
-        Self {
-            client_name: client_name.into(),
-            balance,
-            hostnames,
-        }
-    }
-}
-
 /// One hostname of a [`ClientGrant`], with how the core serves it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrantedHost {
     pub host: String,
     pub tls_mode: TlsMode,
@@ -38,18 +22,6 @@ pub struct GrantedHost {
     /// the start of the tunnel stream, so the client passes it to its upstream.
     /// Ignored in `terminated` mode.
     pub proxy_protocol: Option<ProxyProtocol>,
-}
-
-// Only an embedder builds a grant (`dynamic`)
-#[cfg_attr(not(feature = "dynamic"), allow(dead_code))]
-impl GrantedHost {
-    pub fn new(host: impl Into<String>, tls_mode: TlsMode) -> Self {
-        Self {
-            host: host.into(),
-            tls_mode,
-            proxy_protocol: None,
-        }
-    }
 }
 
 /// The core's sole policy input. The server calls [`RoutingBackend::admit`] when
@@ -129,11 +101,11 @@ impl StaticConfig {
             })
             .collect();
 
-        Some(ClientGrant::new(
-            client.name.clone(),
-            client.balance,
+        Some(ClientGrant {
+            client_name: client.name.clone(),
+            balance: client.balance,
             hostnames,
-        ))
+        })
     }
 }
 
@@ -158,28 +130,16 @@ mod tests {
             host: h.into(),
             client: client.into(),
             tls_mode: mode,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-            proxy_protocol: None,
+            ..Default::default()
         }
     }
 
     fn cfg(clients: Vec<ClientEntry>, hostnames: Vec<HostnameEntry>) -> ServerConfig {
         ServerConfig {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
-            public_listen_addr: None,
-            tunnel_cert_dir: None,
             clients,
             hostnames,
-            acme: None,
-            tls_cert_file: None,
-            tls_key_file: None,
-            max_public_connections: None,
-            error_502_file: None,
-            client_ca_file: None,
-            issuers: vec![],
-            upstreams: vec![],
+            ..Default::default()
         }
     }
 
@@ -272,8 +232,16 @@ mod tests {
         assert_eq!(
             grant.hostnames,
             vec![
-                GrantedHost::new("term.example", TlsMode::Terminated),
-                GrantedHost::new("pass.example", TlsMode::Passthrough),
+                GrantedHost {
+                    host: "term.example".into(),
+                    tls_mode: TlsMode::Terminated,
+                    ..Default::default()
+                },
+                GrantedHost {
+                    host: "pass.example".into(),
+                    tls_mode: TlsMode::Passthrough,
+                    ..Default::default()
+                },
             ]
         );
     }
@@ -303,7 +271,11 @@ mod tests {
         assert_eq!(ga.balance, Balance::LastWriteWins);
         assert_eq!(
             ga.hostnames,
-            vec![GrantedHost::new("a.example", TlsMode::Terminated)]
+            vec![GrantedHost {
+                host: "a.example".into(),
+                tls_mode: TlsMode::Terminated,
+                ..Default::default()
+            }]
         );
 
         let gb = b.admit(&TOK_B).await.unwrap();
@@ -311,7 +283,11 @@ mod tests {
         assert_eq!(gb.balance, Balance::RoundRobin);
         assert_eq!(
             gb.hostnames,
-            vec![GrantedHost::new("b.example", TlsMode::Passthrough)]
+            vec![GrantedHost {
+                host: "b.example".into(),
+                tls_mode: TlsMode::Passthrough,
+                ..Default::default()
+            }]
         );
 
         assert!(b.admit(&TOK_C).await.is_none());
@@ -335,7 +311,11 @@ mod tests {
         assert_eq!(grant.balance, Balance::RoundRobin);
         assert_eq!(
             grant.hostnames,
-            vec![GrantedHost::new("second.example", TlsMode::Terminated)]
+            vec![GrantedHost {
+                host: "second.example".into(),
+                tls_mode: TlsMode::Terminated,
+                ..Default::default()
+            }]
         );
     }
 

@@ -1,6 +1,8 @@
 //! A local upstream with `proxy_protocol` gets the PROXY protocol header of the
 //! public client before the first byte of the connection.
 
+#![cfg(feature = "proxy-protocol")]
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,11 +45,13 @@ fn upstream(
 }
 
 fn config(dir: &tempfile::TempDir, upstream: UpstreamEntry) -> ServerConfig {
-    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.public_listen_addr = Some("127.0.0.1:0".parse().unwrap());
-    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
-    cfg.upstreams = vec![upstream];
-    cfg
+    ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+        tunnel_cert_dir: Some(dir.path().to_path_buf()),
+        upstreams: vec![upstream],
+        ..Default::default()
+    }
 }
 
 #[derive(Debug)]

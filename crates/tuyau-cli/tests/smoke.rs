@@ -14,14 +14,22 @@ const TOKEN: [u8; 32] = [0x42; 32];
 async fn end_to_end_handshake() {
     let dir = TempDir::new().unwrap();
 
-    let mut server_cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
-    server_cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
-    server_cfg.clients = vec![ClientEntry::new("service-a", TOKEN)];
-    server_cfg.hostnames = vec![HostnameEntry::new(
-        "alpha.example.com",
-        "service-a",
-        TlsMode::Terminated,
-    )];
+    let server_cfg = ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        tunnel_cert_dir: Some(dir.path().to_path_buf()),
+        clients: vec![ClientEntry {
+            name: "service-a".into(),
+            token: TOKEN,
+            ..Default::default()
+        }],
+        hostnames: vec![HostnameEntry {
+            host: "alpha.example.com".into(),
+            client: "service-a".into(),
+            tls_mode: TlsMode::Terminated,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
 
     let server = TunnelServer::start(server_cfg).await.unwrap();
     let server_port = server.local_addr().unwrap().port();
@@ -32,12 +40,13 @@ async fn end_to_end_handshake() {
         "routing table should be empty before any client connects"
     );
 
-    let client_cfg = ClientConfig::new(
-        format!("127.0.0.1:{server_port}"),
-        fingerprint,
-        TOKEN,
-        "service-a",
-    );
+    let client_cfg = ClientConfig {
+        server_addr: format!("127.0.0.1:{server_port}"),
+        server_cert_fingerprint_sha256: fingerprint,
+        token: TOKEN,
+        client_name: "service-a".into(),
+        ..Default::default()
+    };
 
     let client = TunnelClient::connect(client_cfg)
         .await

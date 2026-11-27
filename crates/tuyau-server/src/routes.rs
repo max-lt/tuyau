@@ -330,6 +330,10 @@ impl RoutingTable {
                 TlsMode::Passthrough | TlsMode::TlsOffload => granted.proxy_protocol,
                 _ => None,
             };
+            if proxy_protocol.is_some() && !cfg!(feature = "proxy-protocol") {
+                tracing::warn!(host = %granted.host, "proxy_protocol needs the `proxy-protocol` feature, ignored");
+            }
+            let proxy_protocol = proxy_protocol.filter(|_| cfg!(feature = "proxy-protocol"));
             let tls_mode = granted.tls_mode;
             let entry = guard.entry(granted.host).or_insert_with(|| HostRoutes {
                 client_name: client_name.to_string(),
@@ -471,17 +475,7 @@ mod tests {
     use super::*;
 
     fn upstream(host: &str, port: u16, tls_mode: TlsMode) -> UpstreamEntry {
-        UpstreamEntry {
-            host: host.into(),
-            local_addr: Some(SocketAddr::from(([127, 0, 0, 1], port))),
-            local_socket: None,
-            internal_listener: None,
-            tls_mode,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-            proxy_protocol: None,
-        }
+        UpstreamEntry::tcp(host, SocketAddr::from(([127, 0, 0, 1], port)), tls_mode)
     }
 
     fn port(route: Option<Route>) -> Option<u16> {
@@ -536,10 +530,7 @@ mod tests {
             host: "app.example.com".into(),
             client: "a".into(),
             tls_mode: TlsMode::Passthrough,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-            proxy_protocol: None,
+            ..Default::default()
         };
         let table = RoutingTable::from_config(
             &[tunnel],

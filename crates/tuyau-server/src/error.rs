@@ -55,6 +55,24 @@ pub enum ConfigError {
     #[error("upstream '{0}' sets internal_listener, which needs a program that embeds the server")]
     InternalListenerStatic(String),
 
+    #[error("{setting} needs the `{feature}` feature")]
+    NeedsFeature {
+        setting: String,
+        feature: &'static str,
+    },
+
+    #[error("client CA '{0}' is defined twice")]
+    DuplicateClientCa(String),
+
+    #[error("'{host}' names client_ca '{client_ca}', which is not in client_cas")]
+    UnknownClientCa { host: String, client_ca: String },
+
+    #[error("'{0}' sets client_ca, which needs tls_mode terminated or tls_offload")]
+    ClientCaPassthrough(String),
+
+    #[error("'{0}' sets client_auth without client_ca")]
+    ClientAuthWithoutCa(String),
+
     #[error("'{0}' sets proxy_protocol, which needs tls_mode passthrough or tls_offload")]
     ProxyProtocolTerminated(String),
 

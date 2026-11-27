@@ -11,7 +11,6 @@ pub use crate::proxy_protocol::ProxyProtocol;
 use crate::error::ConfigError;
 
 #[derive(Debug, Clone, Deserialize)]
-#[non_exhaustive]
 pub struct ServerConfig {
     pub listen_addr: SocketAddr,
     #[serde(default)]
@@ -67,20 +66,46 @@ pub struct ServerConfig {
     /// `tls_cert_file`, which stay as a short form of one default issuer.
     #[serde(default)]
     pub issuers: Vec<IssuerEntry>,
+    /// The CAs that sign client certs, for the hosts that name one with
+    /// `client_ca` (mutual TLS).
+    #[serde(default)]
+    pub client_cas: Vec<ClientCaEntry>,
+}
+
+/// A named CA that signs client certs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ClientCaEntry {
+    pub name: String,
+    /// A PEM bundle of one or more CA certs.
+    pub cert_file: PathBuf,
+}
+
+/// Whether a host with a `client_ca` closes a connection without a client cert.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum ClientAuth {
+    #[default]
+    Required,
+    /// A connection without a cert passes; the upstream sees
+    /// `X-Client-Cert-Verified: NONE`.
+    Optional,
 }
 
 /// A hostname that the server terminates TLS for, given through the dynamic
 /// seam, and the issuer of its cert (`None` takes the default issuer).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TerminatedHost {
     pub host: String,
     pub issuer: Option<String>,
+    /// As `client_ca` of [`HostnameEntry`]: a name set with
+    /// [`TunnelServer::set_client_cas`](crate::TunnelServer::set_client_cas).
+    pub client_ca: Option<String>,
+    pub client_auth: ClientAuth,
 }
 
 /// A named cert source.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct IssuerEntry {
     pub name: String,
     #[serde(default)]
@@ -89,7 +114,7 @@ pub struct IssuerEntry {
     pub kind: IssuerKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum IssuerKind {
@@ -109,6 +134,7 @@ pub enum IssuerKind {
         key_file: PathBuf,
     },
     /// A self-signed cert per hostname, issued at its first handshake.
+    #[default]
     SelfSigned,
 }
 
@@ -116,8 +142,7 @@ pub enum IssuerKind {
 /// **staging** (rate-limit-friendly, untrusted certs) — flip `production` to
 /// true for real Let's Encrypt certs. `contact` is the email the CA notifies
 /// for expiry / policy issues.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct AcmeSection {
     /// `mailto:` URL the CA contacts on issues.
     pub contact: String,
@@ -146,8 +171,7 @@ pub enum Balance {
     RoundRobin,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ClientEntry {
     pub name: String,
     #[serde(deserialize_with = "deserialize_token_hex")]
@@ -158,8 +182,7 @@ pub struct ClientEntry {
     pub balance: Balance,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct HostnameEntry {
     pub host: String,
     pub client: String,
@@ -178,6 +201,15 @@ pub struct HostnameEntry {
     /// upstream. `passthrough` and `tls_offload` only.
     #[serde(default)]
     pub proxy_protocol: Option<ProxyProtocol>,
+    /// The name of a `[[client_cas]]` entry: the host asks for a client cert
+    /// signed by it, and tells an HTTP upstream who the client is in
+    /// `X-Client-Cert-*` headers. `terminated` and `tls_offload` only. Takes
+    /// the place of `client_ca_file` for this host.
+    #[serde(default)]
+    pub client_ca: Option<String>,
+    /// `required` (default) or `optional`, with `client_ca` only.
+    #[serde(default)]
+    pub client_auth: Option<ClientAuth>,
 }
 
 /// A static local upstream: a hostname served by forwarding to a local address
@@ -196,8 +228,7 @@ pub struct HostnameEntry {
 ///
 /// Local upstreams win over tunnel routes for the same host, so a dynamic
 /// client can't hijack one.
-#[derive(Debug, Clone, Deserialize)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpstreamEntry {
     pub host: String,
     /// Forward to a local TCP address. Exactly one of `local_addr`,
@@ -225,107 +256,18 @@ pub struct UpstreamEntry {
     /// gets the client in [`InternalConnect`](crate::InternalConnect).
     #[serde(default)]
     pub proxy_protocol: Option<ProxyProtocol>,
+    /// As in [`HostnameEntry`].
+    #[serde(default)]
+    pub client_ca: Option<String>,
+    #[serde(default)]
+    pub client_auth: Option<ClientAuth>,
 }
 
-impl TerminatedHost {
-    pub fn new(host: impl Into<String>, issuer: Option<String>) -> Self {
+/// No route, and the tunnel listener on `0.0.0.0:4433`.
+impl Default for ServerConfig {
+    fn default() -> Self {
         Self {
-            host: host.into(),
-            issuer,
-        }
-    }
-}
-
-impl IssuerEntry {
-    pub fn new(name: impl Into<String>, kind: IssuerKind) -> Self {
-        Self {
-            name: name.into(),
-            default: false,
-            kind,
-        }
-    }
-}
-
-impl AcmeSection {
-    /// On the Let's Encrypt staging directory: set `production` for real certs.
-    pub fn new(contact: impl Into<String>, cache_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            contact: contact.into(),
-            cache_dir: cache_dir.into(),
-            production: false,
-        }
-    }
-}
-
-impl ClientEntry {
-    pub fn new(name: impl Into<String>, token: [u8; 32]) -> Self {
-        Self {
-            name: name.into(),
-            token,
-            balance: Balance::default(),
-        }
-    }
-}
-
-impl HostnameEntry {
-    pub fn new(host: impl Into<String>, client: impl Into<String>, tls_mode: TlsMode) -> Self {
-        Self {
-            host: host.into(),
-            client: client.into(),
-            tls_mode,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-            proxy_protocol: None,
-        }
-    }
-}
-
-impl UpstreamEntry {
-    /// To a local TCP address.
-    pub fn tcp(host: impl Into<String>, addr: SocketAddr, tls_mode: TlsMode) -> Self {
-        Self {
-            local_addr: Some(addr),
-            ..Self::empty(host.into(), tls_mode)
-        }
-    }
-
-    /// To a local Unix domain socket.
-    pub fn unix(host: impl Into<String>, path: impl Into<PathBuf>, tls_mode: TlsMode) -> Self {
-        Self {
-            local_socket: Some(path.into()),
-            ..Self::empty(host.into(), tls_mode)
-        }
-    }
-
-    /// To the internal upstream of this name.
-    pub fn internal(host: impl Into<String>, name: impl Into<String>, tls_mode: TlsMode) -> Self {
-        Self {
-            internal_listener: Some(name.into()),
-            ..Self::empty(host.into(), tls_mode)
-        }
-    }
-
-    fn empty(host: String, tls_mode: TlsMode) -> Self {
-        Self {
-            host,
-            local_addr: None,
-            local_socket: None,
-            internal_listener: None,
-            tls_mode,
-            tls_cert_file: None,
-            tls_key_file: None,
-            issuer: None,
-            proxy_protocol: None,
-        }
-    }
-}
-
-impl ServerConfig {
-    /// A config with no route yet: set the public fields to add some.
-    pub fn new(listen_addr: SocketAddr) -> Self {
-        Self {
-            listen_addr,
+            listen_addr: SocketAddr::from(([0, 0, 0, 0], 4433)),
             public_listen_addr: None,
             tunnel_cert_dir: None,
             clients: Vec::new(),
@@ -338,9 +280,44 @@ impl ServerConfig {
             error_502_file: None,
             client_ca_file: None,
             issuers: Vec::new(),
+            client_cas: Vec::new(),
+        }
+    }
+}
+
+impl UpstreamEntry {
+    /// To a local TCP address.
+    pub fn tcp(host: impl Into<String>, addr: SocketAddr, tls_mode: TlsMode) -> Self {
+        Self {
+            host: host.into(),
+            local_addr: Some(addr),
+            tls_mode,
+            ..Self::default()
         }
     }
 
+    /// To a local Unix domain socket.
+    pub fn unix(host: impl Into<String>, path: impl Into<PathBuf>, tls_mode: TlsMode) -> Self {
+        Self {
+            host: host.into(),
+            local_socket: Some(path.into()),
+            tls_mode,
+            ..Self::default()
+        }
+    }
+
+    /// To the internal upstream of this name.
+    pub fn internal(host: impl Into<String>, name: impl Into<String>, tls_mode: TlsMode) -> Self {
+        Self {
+            host: host.into(),
+            internal_listener: Some(name.into()),
+            tls_mode,
+            ..Self::default()
+        }
+    }
+}
+
+impl ServerConfig {
     pub fn from_toml_str(s: &str) -> Result<Self, ConfigError> {
         toml::from_str(s).map_err(|e| ConfigError::Parse(e.to_string()))
     }
@@ -377,6 +354,7 @@ impl ServerConfig {
         }
         self.validate_upstream_targets()?;
         self.validate_proxy_protocol()?;
+        self.validate_client_auth(ClientCaNames::Configured)?;
         if let Some(u) = self
             .upstreams
             .iter()
@@ -416,6 +394,7 @@ impl ServerConfig {
         }
         self.validate_upstream_targets()?;
         self.validate_proxy_protocol()?;
+        self.validate_client_auth(ClientCaNames::SetLater)?;
         self.validate_host_patterns()?;
         self.validate_host_certs()?;
         self.validate_acme()?;
@@ -452,6 +431,12 @@ impl ServerConfig {
             if proxy_protocol.is_none() {
                 continue;
             }
+            if !cfg!(feature = "proxy-protocol") {
+                return Err(ConfigError::NeedsFeature {
+                    setting: format!("proxy_protocol of '{host}'"),
+                    feature: "proxy-protocol",
+                });
+            }
             if tls_mode == TlsMode::Terminated {
                 return Err(ConfigError::ProxyProtocolTerminated(host.clone()));
             }
@@ -462,10 +447,66 @@ impl ServerConfig {
         Ok(())
     }
 
+    /// A `client_ca` names a CA in `client_cas`, on a host that terminates
+    /// TLS; `client_auth` comes with it. In dynamic mode the CAs of the config
+    /// can be replaced later, so the names are not checked.
+    fn validate_client_auth(&self, names: ClientCaNames) -> Result<(), ConfigError> {
+        if !cfg!(feature = "mtls") {
+            let hosts = self.hostnames.iter().map(|h| (&h.host, &h.client_ca));
+            let upstreams = self.upstreams.iter().map(|u| (&u.host, &u.client_ca));
+            if let Some((host, _)) = hosts.chain(upstreams).find(|(_, ca)| ca.is_some()) {
+                return Err(ConfigError::NeedsFeature {
+                    setting: format!("client_ca of '{host}'"),
+                    feature: "mtls",
+                });
+            }
+            if let Some(ca) = self.client_cas.first() {
+                return Err(ConfigError::NeedsFeature {
+                    setting: format!("client CA '{}'", ca.name),
+                    feature: "mtls",
+                });
+            }
+        }
+
+        let mut known = HashSet::new();
+        for ca in &self.client_cas {
+            if !known.insert(ca.name.as_str()) {
+                return Err(ConfigError::DuplicateClientCa(ca.name.clone()));
+            }
+        }
+
+        let hostnames = self
+            .hostnames
+            .iter()
+            .map(|h| (&h.host, h.tls_mode, &h.client_ca, h.client_auth));
+        let upstreams = self
+            .upstreams
+            .iter()
+            .map(|u| (&u.host, u.tls_mode, &u.client_ca, u.client_auth));
+        for (host, tls_mode, client_ca, client_auth) in hostnames.chain(upstreams) {
+            let Some(ca) = client_ca else {
+                if client_auth.is_some() {
+                    return Err(ConfigError::ClientAuthWithoutCa(host.clone()));
+                }
+                continue;
+            };
+            if tls_mode == TlsMode::Passthrough {
+                return Err(ConfigError::ClientCaPassthrough(host.clone()));
+            }
+            if names == ClientCaNames::Configured && !known.contains(ca.as_str()) {
+                return Err(ConfigError::UnknownClientCa {
+                    host: host.clone(),
+                    client_ca: ca.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// An upstream host is a name, `*.name` or `*`; a tunnel hostname is a name.
     fn validate_host_patterns(&self) -> Result<(), ConfigError> {
         for h in &self.hostnames {
-            if h.host.contains('*') {
+            if h.host.is_empty() || h.host.contains('*') {
                 return Err(ConfigError::HostPattern(h.host.clone()));
             }
         }
@@ -624,6 +665,17 @@ impl ServerConfig {
 
         Ok(())
     }
+}
+
+/// Where the `client_ca` names of the entries come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientCaNames {
+    /// `client_cas` holds them all.
+    Configured,
+    /// The dynamic seam sets the client CAs after the start: a host that names
+    /// an unknown CA refuses its connections until one with that name arrives.
+    #[cfg_attr(not(feature = "dynamic"), allow(dead_code))]
+    SetLater,
 }
 
 /// Where the issuer names of the entries come from.

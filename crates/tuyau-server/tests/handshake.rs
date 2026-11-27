@@ -19,9 +19,16 @@ const WRONG_TOKEN: [u8; 32] = [0x99; 32];
 
 async fn spin_up_server() -> (TunnelServer, TempDir) {
     let dir = TempDir::new().unwrap();
-    let mut config = ServerConfig::new("127.0.0.1:0".parse().unwrap());
-    config.tunnel_cert_dir = Some(dir.path().to_path_buf());
-    config.clients = vec![ClientEntry::new("service-a", VALID_TOKEN)];
+    let config = ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        tunnel_cert_dir: Some(dir.path().to_path_buf()),
+        clients: vec![ClientEntry {
+            name: "service-a".into(),
+            token: VALID_TOKEN,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
     let server = TunnelServer::start(config).await.unwrap();
     (server, dir)
 }
@@ -253,9 +260,16 @@ async fn server_closes_silent_client() {
 #[tokio::test]
 async fn fingerprint_stable_across_restarts() {
     let dir = TempDir::new().unwrap();
-    let mut cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.tunnel_cert_dir = Some(dir.path().to_path_buf());
-    cfg.clients = vec![ClientEntry::new("a", VALID_TOKEN)];
+    let cfg = ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        tunnel_cert_dir: Some(dir.path().to_path_buf()),
+        clients: vec![ClientEntry {
+            name: "a".into(),
+            token: VALID_TOKEN,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
 
     let server1 = TunnelServer::start(cfg.clone()).await.unwrap();
     let fp1 = server1.cert_fingerprint();
