@@ -1,47 +1,34 @@
-# Sample tuyau server config.
+# Sample tuyau server config. docs/config.md gives each key.
 #
 # Run: tuyau server --config examples/server.toml
 #
-# On first boot the server generates a self-signed cert under tunnel_cert_dir
-# (defaults to this file's directory) and logs the SHA-256 fingerprint at INFO.
-# Copy that fingerprint into client.toml or pass it as --fingerprint/TUYAU_FINGERPRINT.
+# At its first start, the server makes the tunnel cert in tunnel_cert_dir
+# (default: the directory of this file) and logs its SHA-256 fingerprint.
+# Give that fingerprint to the client: --fingerprint or TUYAU_FINGERPRINT.
 
-# QUIC tunnel listener — where authenticated tuyau-clients connect in.
+# QUIC tunnel listener: the clients connect to it.
 listen_addr = "0.0.0.0:4433"
 
-# Public TLS listener — where the internet sends requests. Optional: if
-# unset, the server runs without a public data plane (useful for tests).
-# Use port 443 in prod; here we use a high port for local development.
+# Public TLS listener. Use port 443 in production.
 public_listen_addr = "0.0.0.0:8443"
 
-# Where to persist tunnel-cert.pem + tunnel-key.pem. Optional;
-# defaults to the directory of this config file.
 # tunnel_cert_dir = "/var/lib/tuyau"
 
-# Where the server writes its PID, for `tuyau server --config ... -s reload`
-# (SIGHUP: load the routes, cert files and issuers again, no restart).
-# Check a change first with `-t`.
+# For `tuyau server --config ... -s reload`. Check a change first with `-t`.
 # pid_file = "/run/tuyau/tuyau.pid"
 
 [[clients]]
 name = "service-a"
-# 32-byte token, 64 lowercase hex chars. Generate with:
-#   openssl rand -hex 32
+# 64 hex characters: openssl rand -hex 32
 token = "0000000000000000000000000000000000000000000000000000000000000001"
-# How to treat several tunnels sharing this token:
-#   "last-write-wins" (default) — newest tunnel replaces the previous one
-#                                 (clean reconnects).
-#   "round-robin"               — all concurrent tunnels stay registered and
-#                                 public connections are spread across them
-#                                 (active-active fan-out / HA).
+# "last-write-wins" (default) or "round-robin"
 # balance = "last-write-wins"
 
-# Hostname-to-client bindings. The server is the source of truth for which
-# client serves which hostname; the client never claims hostnames on the wire.
-# Both `terminated` (default) and `passthrough` are supported.
+# Tunnel routes: the server decides which client serves which host.
 [[hostnames]]
 host = "alpha.example.com"
 client = "service-a"
+# "terminated" (default), "tls_offload" or "passthrough"
 # tls_mode = "terminated"
 
 [[hostnames]]
@@ -49,135 +36,79 @@ host = "beta.example.com"
 client = "service-a"
 tls_mode = "passthrough"
 
-# Static local upstreams: serve a hostname by forwarding to a local address
-# instead of a client tunnel. Lets tuyau sit on :443 and front existing local
-# services. Each upstream names exactly one target: a TCP `local_addr`, a Unix
-# `local_socket`, or an `internal_listener` (only for a program that embeds the
-# server and takes that listener). `passthrough` forwards the raw TLS (tuyau never sees plaintext;
-# the upstream terminates its own TLS); `terminated` has tuyau terminate TLS (it
-# needs a cert for the host) and forward plaintext. Upstreams win over tunnel
-# routes for the same host, so a client can't hijack one. A server may run with
-# only upstreams and no clients.
+# Local upstreams: a host goes to a target on this machine. Set one of
+# local_addr, local_socket or internal_upstream. An upstream wins over a
+# tunnel route of the same host.
 #
-# Front another daemon that holds its own cert (raw TLS passthrough):
+# A local HTTP service on a Unix socket:
 # [[upstreams]]
-# host = "db.example.com"
-# local_addr = "127.0.0.1:8443"
-# tls_mode = "passthrough"
+# host = "console.example.com"
+# local_socket = "/run/tuyau/console.sock"
 #
-# Give the address of the public client to an upstream that reads the PROXY
-# protocol (nginx, HAProxy, Postfix, Dovecot...): "v1" (text) or "v2" (binary),
-# in `passthrough` or `tls_offload` mode. Also on a [[hostnames]] entry. Only
-# for an upstream set to expect it, or each connection fails:
+# A daemon that holds its own cert, with the address of the client in a PROXY
+# protocol header ("v1" or "v2"). The daemon must expect the header:
 # [[upstreams]]
 # host = "imap.example.com"
 # local_addr = "127.0.0.1:10993"
 # tls_mode = "passthrough"
 # proxy_protocol = "v2"
 #
-# Front a local HTTP service on a Unix socket; tuyau terminates TLS for it:
-# [[upstreams]]
-# host = "console.example.com"
-# local_socket = "/run/tuyau/console.sock"
-# tls_mode = "terminated"
-#
-# An upstream host can be "*.example.com" (one label under example.com) or "*"
-# (every host that no other entry names). An exact entry wins over a wildcard,
-# and a wildcard over "*". E.g. send all other hosts, raw, to a service that
-# terminates its own TLS:
+# All the hosts that no other entry names ("*.example.com" also works):
 # [[upstreams]]
 # host = "*"
 # local_addr = "127.0.0.1:50443"
 # tls_mode = "passthrough"
 
-# Optional ACME / Let's Encrypt block. When uncommented, the public listener
-# fetches real browser-trusted certs via TLS-ALPN-01 instead of using a dev
-# self-signed cert. Applies to `terminated` hostnames only — passthrough
-# never needs a cert. Leave commented for local development.
-#
-# [acme]
-# contact = "mailto:ops@example.com"
-# cache_dir = "/var/lib/tuyau/acme"
-# production = false   # false = LE staging (untrusted certs, generous rate
-#                      # limits — recommended for first deploy)
-#                      # true  = LE production
-
-# Alternatively, serve a certificate obtained out-of-band — useful when inbound
-# TLS-ALPN-01 can't run (public 443 is held by another service, or inbound IPv6
-# is unreliable for the CA's validation). Get the cert however you like, e.g.
-# Let's Encrypt via DNS-01, and point tuyau at the PEM chain + key. Mutually
-# exclusive with [acme]; applies to `terminated` hostnames.
-#
-# tls_cert_file = "/etc/letsencrypt/live/alpha.example.com/fullchain.pem"
-# tls_key_file  = "/etc/letsencrypt/live/alpha.example.com/privkey.pem"
-#
-# A [[hostnames]] or [[upstreams]] entry can set its own cert with the same two
-# keys, e.g. one Cloudflare origin cert per zone. The server serves it for that
-# host, and the cert above (or ACME, or self-signed) for the other hosts.
-# Terminated and tls_offload modes only.
-#
-# Behind a proxy that authenticates to the origin with a client cert (e.g.
-# Cloudflare Authenticated Origin Pulls), accept only clients with a cert
-# signed by that CA on the hosts tuyau terminates. Passthrough hosts are not
-# checked: their backend does the handshake.
-#
-# client_ca_file = "/etc/tuyau/origin-pull-ca.pem"
-#
-# [[upstreams]]
-# host = "vault.example.org"
-# local_addr = "127.0.0.1:18880"
-# tls_cert_file = "/etc/tuyau/example.org.pem"
-# tls_key_file  = "/etc/tuyau/example.org.key"
-#
-# Mutual TLS per host: a terminated or tls_offload host asks for a client cert
-# signed by a CA of [[client_cas]]. `client_auth` is "required" (default: a
-# client without a good cert is closed) or "optional". An HTTP upstream gets
-# X-Client-Cert-Verified (SUCCESS or NONE), -Subject, -Issuer, -Serial and
-# -Fingerprint; the server drops the ones the client sent.
-#
-# [[client_cas]]
-# name = "home"
-# cert_file = "/etc/tuyau/home-root.pem"
-# crl_file = "/etc/tuyau/home.crl"   # optional: the certs it lists are refused
-#
-# [[upstreams]]
-# host = "admin.example.org"
-# local_addr = "127.0.0.1:3110"
-# tls_mode = "terminated"
-# client_ca = "home"
-# client_auth = "optional"
-
-# Cert issuers: the cert source of each terminated hostname. An entry names
-# one with `issuer = "..."`; the others take the issuer whose cert covers them
-# (the DNS name constraints of a CA, the SANs of an imported cert; the closest
-# wins), else the issuer with `default = true`, else a self-signed cert. Kinds:
-#   local_ca    a CA of your own that the clients trust; the server signs a
-#               cert for each hostname at its first handshake. The key must be
-#               PKCS#8 ("BEGIN PRIVATE KEY"): convert a SEC1 key with
-#               `openssl pkcs8 -topk8 -nocrypt`. For a CA that is itself
-#               signed, put it and what signed it in cert_file, in that
-#               order; the server sends them after each cert it issues.
-#   acme        Let's Encrypt via TLS-ALPN-01 (contact, cache_dir, production),
-#               for names, not `*` patterns.
-#   imported    a PEM chain and its key obtained elsewhere.
-#   self_signed a self-signed cert per hostname.
-# [[issuers]] excludes [acme] and tls_cert_file, its short form.
-#
-# [[issuers]]
-# name = "home"
-# kind = "local_ca"
-# cert_file = "/etc/tuyau/ca.pem"
-# key_file  = "/etc/tuyau/ca.key"
-# default = true
+# Certs of the terminated hosts. Without an issuer, each host gets a
+# self-signed cert. The issuer that covers a host wins, else the default.
 #
 # [[issuers]]
 # name = "letsencrypt"
 # kind = "acme"
 # contact = "mailto:ops@example.com"
 # cache_dir = "/var/lib/tuyau/acme"
-# production = true
+# production = false   # Let's Encrypt staging; true for real certs
+# default = true
+#
+# [[issuers]]
+# name = "home"
+# kind = "local_ca"    # also "imported" and "self_signed"
+# cert_file = "/etc/tuyau/home-ca.pem"
+# key_file = "/etc/tuyau/home-ca.key"   # PKCS#8
+#
+# A host can name its issuer, or set its own cert:
+# [[upstreams]]
+# host = "vault.example.org"
+# local_addr = "127.0.0.1:18880"
+# tls_cert_file = "/etc/tuyau/example.org.pem"
+# tls_key_file = "/etc/tuyau/example.org.key"
+
+# Only clients with a cert that this CA signed, on each terminated host
+# without client_ca. E.g. Cloudflare Authenticated Origin Pulls:
+# client_ca_file = "/etc/tuyau/origin-pull-ca.pem"
+
+# Mutual TLS per host. client_auth is "required" (default) or "optional".
+# [[client_cas]]
+# name = "home"
+# cert_file = "/etc/tuyau/home-clients.pem"
+# crl_file = "/etc/tuyau/home-clients.crl"
 #
 # [[upstreams]]
+# host = "admin.example.org"
+# local_addr = "127.0.0.1:3110"
+# client_ca = "home"
+# client_auth = "optional"
+
+# A mail exchanger on port 25. A route with listener = "mx" takes the mail of
+# its domain (the domain of the recipient). The server checks these keys, but
+# does not open the port yet.
+# [[listeners]]
+# name = "mx"
+# addr = "0.0.0.0:25"
+# protocol = "smtp"
+# server_name = "mx.example.com"
+#
+# [[hostnames]]
 # host = "example.com"
-# local_addr = "127.0.0.1:8080"
-# issuer = "letsencrypt"
+# client = "service-a"
+# listener = "mx"

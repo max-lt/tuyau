@@ -25,100 +25,37 @@ a local service.
 
 ## Features
 
-- **Hostname routing**: one server fronts many services on shared 443, routed
-  by SNI / Host header. A local upstream can also take `*.example.com` or the
-  catch-all `*`; the most specific entry wins. Server config is the single source of truth for the
-  hostname → client binding.
-- **Per-client balancing**: when several tunnels share one client token, the
-  server either hands over to the newest (`last-write-wins`, default — clean
-  reconnects) or spreads public connections across them (`round-robin` —
-  active-active fan-out / HA), set per `[[clients]]` entry.
-- **Three TLS modes per hostname**: `terminated` (server decrypts and
-  reverse-proxies HTTP — h2→h1 bridge), `tls_offload` (server decrypts and
-  byte-pipes the plaintext to a cleartext, non-HTTP backend — Postgres, Redis,
-  MQTT… — so the backend never deals with certificates), or `passthrough`
-  (server only peeks the SNI, raw TLS bytes flow over the tunnel — the server
-  never sees plaintext).
-- **PROXY protocol**: `proxy_protocol = "v1"` or `"v2"` on a `passthrough`
-  or `tls_offload` hostname or upstream writes the PROXY protocol header
-  (HAProxy) before the first byte, so the upstream sees the address of the
-  public client. Through a tunnel, the header starts the stream, and the client
-  passes it to its upstream. Off by default: an upstream that does not expect
-  it fails each connection.
+- **Hostname routing**: one server serves many hosts on port 443, by SNI. A
+  local upstream can also take `*.example.com` or `*`.
+- **Three TLS modes per host**: `terminated` (the server proxies HTTP),
+  `tls_offload` (the server decrypts and sends the bytes, e.g. Postgres), or
+  `passthrough` (the server reads the SNI only and never decrypts).
+- **Local upstreams**: a host can go to a TCP address, a Unix socket, or an
+  internal upstream of a program that embeds the server.
+- **Balance per client**: when two tunnels use one token, the newest wins
+  (`last-write-wins`) or they share the connections (`round-robin`).
+- **Certs per host**: Let's Encrypt (TLS-ALPN-01), a local CA, imported
+  files, or self-signed, with `[[issuers]]`.
+- **Client certs**: `client_ca_file` for an origin pull (e.g. Cloudflare), or
+  mutual TLS per host with `[[client_cas]]`, CRLs and `X-Client-Cert-*`
+  headers.
+- **Client address**: `X-Real-IP` and `X-Forwarded-For` on HTTP, the PROXY
+  protocol (v1, v2) on the other modes.
 - **Library-first client**: `tuyau-client` is a Rust crate. With the `axum`
-  feature, swap a `TcpListener` for a `TunnelListener` in one line and serve
-  your existing axum/hyper app through the tunnel. CLI is a thin wrapper
-  around the library.
-- **Internal upstreams**: an `[[upstreams]]` entry with
-  `internal_listener = "admin"` reaches the `InternalUpstream` that a program
-  embedding `tuyau-server` (`dynamic` feature) sets with
-  `server.set_internal_upstream("admin", ...)`. The server gives it the
-  hostname, the TLS mode and the address of the public client, and takes a
-  byte stream back, in all three TLS modes. The stream can lead anywhere: a
-  listener in the same process (`InternalListener::channel`, which
-  `axum::serve` takes with the `axum` feature), another process, a socket.
-- **Container-native CLI**: client config via flags + `TUYAU_*` env vars,
-  token via `--token-file` / `TUYAU_TOKEN_FILE` (Docker secrets), no bare
-  hex on the command line. TOML config is opt-in via `--config`.
-- **Pinned tunnel cert**: the client pins the server's tunnel cert by SHA-256
-  fingerprint — no PKI, no LE for the tunnel itself.
-- **ACME / Let's Encrypt for public certs**: enable an optional `[acme]`
-  block in `server.toml` and the server fetches real browser-trusted certs
-  via TLS-ALPN-01 — per hostname, on demand, including hostnames added at
-  runtime. Without a cert source, the public listener serves a self-signed
-  cert per hostname (`curl -k` works; browsers complain).
-- **Bring your own cert**: when inbound TLS-ALPN-01 can't run (public 443 is
-  held by another service, or inbound IPv6 is unreliable for the CA's
-  validation), set `tls_cert_file` / `tls_key_file` to serve a cert obtained
-  out-of-band — e.g. Let's Encrypt via DNS-01. No inbound validation needed.
-  A `[[hostnames]]` or `[[upstreams]]` entry can set the same two keys to
-  serve its own cert, e.g. one origin cert per zone; the other hostnames keep
-  the server-wide cert.
-- **Cert issuers**: list `[[issuers]]` (`local_ca`, `acme`, `imported`,
-  `self_signed`), mark one `default = true`, and name one with `issuer` on a
-  `[[hostnames]]` or `[[upstreams]]` entry. A hostname without a named issuer
-  takes the issuer whose cert covers it (the DNS name constraints of a CA, the
-  SANs of an imported cert; the closest wins), else the default. A
-  `local_ca` issuer (a CA of your own that the clients trust) signs a cert
-  for each hostname at its first handshake: no challenge, no file to renew.
-  E.g. Let's Encrypt as the default and a home CA limited to `home.lan`: every
-  `*.home.lan` name takes the home CA, with nothing to name. With the `dynamic` feature, `set_issuers` replaces the list at
-  runtime. `[acme]` and `tls_cert_file` stay as the short form of one default
-  issuer.
-- **Client cert check**: `client_ca_file` makes the hosts tuyau terminates
-  accept only clients with a cert signed by that CA, e.g. Cloudflare
-  Authenticated Origin Pulls, so nobody bypasses the proxy.
-- **Mutual TLS per host**: a `terminated` or `tls_offload` host with
-  `client_ca = "<name>"` asks for a client cert signed by a `[[client_cas]]`
-  entry. `client_auth = "required"` (default) closes a connection without a
-  good cert; `"optional"` lets it in. An HTTP upstream gets
-  `X-Client-Cert-Verified` (`SUCCESS` or `NONE`), `-Subject`, `-Issuer`,
-  `-Serial` and `-Fingerprint` (lowercase hex; the fingerprint is the SHA-256
-  of the cert); the server removes the ones the client sent, on every
-  terminated host. A host with `client_ca` does not take `client_ca_file`. A CA can have a `crl_file`: the certs it lists
-  are refused, and a reload reads it again. With the `dynamic` feature,
-  `set_client_cas` replaces the CAs and `TerminatedHost` names one.
-- **Client address**: on a `terminated` host, each HTTP request reaches the
-  backend with `X-Real-IP` and `X-Forwarded-For` set to the client address.
-  When the connection passed the `client_ca_file` check, that address comes
-  from `CF-Connecting-IP`; otherwise it is the TCP peer, and the server
-  removes the `CF-Connecting-IP`, `X-Real-IP` and `X-Forwarded-For` that the
-  client sent, so a client cannot give a false address. A local upstream is
-  always HTTP: a client without ALPN goes through the proxy as HTTP/1.1. A
-  tunnel host without ALPN stays a byte-pipe (e.g. SSH) and gets no header.
-- **Custom 502 page**: when a terminated hostname has no live tunnel, the
-  server answers with a proper 502 page instead of dropping the connection
-  — overridable per deployment via `error_502_file`.
-- **Built to stay up**: non-poisoning routing locks, global + per-IP
-  connection caps, accept-loop backpressure, and a liveness probe
-  (`TunnelServer::healthy()`) ready to wire into a systemd watchdog.
-- **Reload without a restart**, as nginx: `tuyau server --config server.toml -t`
-  checks the config and loads its cert files, keys and issuers;
-  `-s reload` sends SIGHUP to the server named by `pid_file`. The server
-  loads the routes, the cert files and the issuers again, and keeps serving
-  on the same sockets. A config that does not load changes nothing. The
-  listen addresses, the tunnel cert, `client_ca_file`, `error_502_file` and
-  `max_public_connections` need a restart.
+  feature, a `TunnelListener` takes the place of a `TcpListener`. A
+  TypeScript SDK is in `sdk/ts`.
+- **Container-native CLI**: flags, `TUYAU_*` env vars, and the token in a
+  file (Docker secrets).
+- **Pinned tunnel cert**: the client checks the SHA-256 fingerprint of the
+  server cert. The tunnel needs no PKI.
+- **Reload without a restart**: `-t` checks a config, and `-s reload` loads
+  it. A config that does not load changes nothing.
+- **Built to stay up**: connection limits (global and per IP), routing locks
+  that do not poison, `TunnelServer::healthy()` for a watchdog, and a 502
+  page that you can replace.
+
+[`docs/config.md`](docs/config.md) gives each key of the server and client
+configs.
 
 ## Build
 
@@ -146,11 +83,12 @@ Features of `tuyau-server`:
 |---------|---------|-------|
 | `mtls` | yes | `client_cas` and `client_ca` (mutual TLS per host) |
 | `proxy-protocol` | yes | `proxy_protocol` on a host |
+| `smtp` | yes | `[[listeners]]`, and `listener` on a host |
 | `dynamic` | no | `RoutingBackend`, `start_with` and the runtime setters, for an embedder |
 | `axum` | no | `InternalListener` as an `axum::serve::Listener` (implies `dynamic`) |
 
-A build without `mtls` or `proxy-protocol` refuses a config that sets their
-keys. `TunnelServer::capabilities()` tells an embedder which ones it has.
+A build without `mtls`, `proxy-protocol` or `smtp` refuses a config that sets
+their keys. `TunnelServer::capabilities()` tells an embedder which ones it has.
 
 ## Quick start
 
