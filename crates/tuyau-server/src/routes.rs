@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -81,20 +81,28 @@ struct HostRoutes {
     cursor: AtomicUsize,
 }
 
+/// A route: its listener (`None` for the public one) and its lowercase host or
+/// pattern.
+type RouteKey = (Option<String>, String);
+
+fn key(listener: Option<&str>, host: &str) -> RouteKey {
+    (listener.map(str::to_owned), host.to_owned())
+}
+
 #[derive(Debug, Default)]
 struct ConfigRoutes {
-    /// Static local upstreams, keyed by lowercase host or pattern. An exact
-    /// upstream takes precedence over tunnels in `lookup`; a `*.domain` or `*`
-    /// upstream serves only hosts that no exact entry names.
-    local: HashMap<String, LocalUpstream>,
-    /// The lowercase config hostnames of the tunnels. Such a host never falls
-    /// back to a wildcard upstream, also while no tunnel serves it.
-    tunnel_hosts: HostSet,
+    /// Static local upstreams. An exact upstream takes precedence over tunnels
+    /// in `lookup`; a `*.domain` or `*` upstream serves only hosts that no
+    /// exact entry of its listener names.
+    local: HashMap<RouteKey, LocalUpstream>,
+    /// The config hostnames of the tunnels. Such a host never falls back to a
+    /// wildcard upstream, also while no tunnel serves it.
+    tunnel_hosts: HashSet<RouteKey>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct RoutingTable {
-    inner: Arc<RwLock<HashMap<String, HostRoutes>>>,
+    inner: Arc<RwLock<HashMap<RouteKey, HostRoutes>>>,
     /// The routes of the config; a reload replaces them at once.
     config: Arc<RwLock<ConfigRoutes>>,
     /// Hostnames the server terminates TLS for — the KNOWN set (config + the
@@ -103,13 +111,13 @@ pub struct RoutingTable {
     /// tunnel is currently routed), and the ACME domain list mirrors it. Holds
     /// BOTH `terminated` (HTTP) and `tls_offload` hostnames — both terminate TLS
     /// and need a cert; they differ only in what happens *after* termination.
-    terminated: Arc<RwLock<std::collections::HashSet<String>>>,
+    terminated: Arc<RwLock<HashSet<String>>>,
     /// The subset of terminated hostnames in `tls_offload` mode: after TLS
     /// termination the plaintext is byte-piped to the backend with no HTTP
     /// parsing (no h2 bridge, no HTTP 502). Config-only (static) — the dynamic
     /// seam provisions HTTP-terminated hosts and never touches this set, so a
     /// configured offload host survives a dynamic `set_terminated` replacement.
-    offload: Arc<RwLock<std::collections::HashSet<String>>>,
+    offload: Arc<RwLock<HashSet<String>>>,
 }
 
 impl RoutingTable {
@@ -160,7 +168,7 @@ pub enum Terminated {
     Extend,
 }
 
-type HostSet = std::collections::HashSet<String>;
+type HostSet = HashSet<String>;
 
 /// The routes, terminated set and offload set of a config. Config validation
 /// guarantees each upstream names exactly one target; an entry with neither is
@@ -172,7 +180,7 @@ fn config_routes(
     let local = upstreams
         .iter()
         .filter_map(|u| {
-            let target = match (&u.local_socket, u.local_addr, &u.internal_listener) {
+            let target = match (&u.local_socket, u.local_addr, &u.internal_upstream) {
                 (Some(path), _, _) => UpstreamTarget::Unix(path.clone()),
                 (None, Some(addr), _) => UpstreamTarget::Tcp(addr),
                 (None, None, Some(name)) => UpstreamTarget::Internal(name.clone()),
@@ -183,39 +191,38 @@ fn config_routes(
                 tls_mode: u.tls_mode,
                 proxy_protocol: u.proxy_protocol,
             };
-            Some((u.host.to_ascii_lowercase(), upstream))
+            let host = u.host.to_ascii_lowercase();
+            Some(((u.listener.clone(), host), upstream))
         })
         .collect();
     // A hostname needs TLS termination (a cert) in both `terminated` and
     // `tls_offload` mode — they only diverge after the handshake. Seed the
     // termination set with both, from tunnel routes AND local upstreams.
-    let terminates = |m: TlsMode| matches!(m, TlsMode::Terminated | TlsMode::TlsOffload);
-    let terminated = hostnames
+    // Both sets are of the public listener: another listener holds its cert.
+    let public = hostnames
         .iter()
-        .filter(|h| terminates(h.tls_mode))
-        .map(|h| h.host.to_ascii_lowercase())
+        .filter(|h| h.listener.is_none())
+        .map(|h| (&h.host, h.tls_mode))
         .chain(
             upstreams
                 .iter()
-                .filter(|u| terminates(u.tls_mode))
-                .map(|u| u.host.to_ascii_lowercase()),
-        )
+                .filter(|u| u.listener.is_none())
+                .map(|u| (&u.host, u.tls_mode)),
+        );
+    let terminates = |m: TlsMode| matches!(m, TlsMode::Terminated | TlsMode::TlsOffload);
+    let terminated = public
+        .clone()
+        .filter(|(_, mode)| terminates(*mode))
+        .map(|(host, _)| host.to_ascii_lowercase())
         .collect();
     // The offload subset: terminate TLS, then byte-pipe plaintext (no HTTP).
-    let offload = hostnames
-        .iter()
-        .filter(|h| h.tls_mode == TlsMode::TlsOffload)
-        .map(|h| h.host.to_ascii_lowercase())
-        .chain(
-            upstreams
-                .iter()
-                .filter(|u| u.tls_mode == TlsMode::TlsOffload)
-                .map(|u| u.host.to_ascii_lowercase()),
-        )
+    let offload = public
+        .filter(|(_, mode)| *mode == TlsMode::TlsOffload)
+        .map(|(host, _)| host.to_ascii_lowercase())
         .collect();
     let tunnel_hosts = hostnames
         .iter()
-        .map(|h| h.host.to_ascii_lowercase())
+        .map(|h| (h.listener.clone(), h.host.to_ascii_lowercase()))
         .collect();
 
     (
@@ -240,7 +247,7 @@ impl RoutingTable {
             return true;
         }
 
-        self.wildcard_upstream(&host)
+        self.wildcard_upstream(None, &host)
             .is_some_and(|up| matches!(up.tls_mode, TlsMode::Terminated | TlsMode::TlsOffload))
     }
 
@@ -253,7 +260,7 @@ impl RoutingTable {
             return true;
         }
 
-        self.wildcard_upstream(&host)
+        self.wildcard_upstream(None, &host)
             .is_some_and(|up| up.tls_mode == TlsMode::TlsOffload)
     }
 
@@ -262,26 +269,28 @@ impl RoutingTable {
     pub fn routes_to_upstream(&self, host: &str) -> bool {
         let host = host.to_ascii_lowercase();
 
-        self.config.read().local.contains_key(&host) || self.wildcard_upstream(&host).is_some()
+        self.config.read().local.contains_key(&key(None, &host))
+            || self.wildcard_upstream(None, &host).is_some()
     }
 
-    /// The `*.domain` or `*` upstream of a lowercase `host` that no exact
-    /// entry (upstream, tunnel or provisioned hostname) names.
-    fn wildcard_upstream(&self, host: &str) -> Option<LocalUpstream> {
+    /// The `*.domain` or `*` upstream of a lowercase `host` on `listener` that
+    /// no exact entry (upstream, tunnel or provisioned hostname) names.
+    fn wildcard_upstream(&self, listener: Option<&str>, host: &str) -> Option<LocalUpstream> {
         let config = self.config.read();
-        let exact = config.local.contains_key(host)
-            || config.tunnel_hosts.contains(host)
-            || self.terminated.read().contains(host)
-            || self.inner.read().contains_key(host);
+        let exact = key(listener, host);
+        let named = config.local.contains_key(&exact)
+            || config.tunnel_hosts.contains(&exact)
+            || (listener.is_none() && self.terminated.read().contains(host))
+            || self.inner.read().contains_key(&exact);
 
-        if exact {
+        if named {
             return None;
         }
 
         host_patterns(host)
             .iter()
             .skip(1)
-            .find_map(|pattern| config.local.get(pattern))
+            .find_map(|pattern| config.local.get(&key(listener, pattern)))
             .cloned()
     }
 
@@ -325,9 +334,12 @@ impl RoutingTable {
         let mut displaced: Vec<quinn::Connection> = Vec::new();
 
         for granted in hosts {
-            // A terminated host shares upstream connections between clients
-            let proxy_protocol = match granted.tls_mode {
-                TlsMode::Passthrough | TlsMode::TlsOffload => granted.proxy_protocol,
+            // A terminated host shares upstream connections between clients;
+            // a listener writes the header once per connection of a client
+            let proxy_protocol = match (granted.tls_mode, &granted.listener) {
+                (TlsMode::Passthrough | TlsMode::TlsOffload, _) | (_, Some(_)) => {
+                    granted.proxy_protocol
+                }
                 _ => None,
             };
             if proxy_protocol.is_some() && !cfg!(feature = "proxy-protocol") {
@@ -335,7 +347,8 @@ impl RoutingTable {
             }
             let proxy_protocol = proxy_protocol.filter(|_| cfg!(feature = "proxy-protocol"));
             let tls_mode = granted.tls_mode;
-            let entry = guard.entry(granted.host).or_insert_with(|| HostRoutes {
+            let route = (granted.listener, granted.host);
+            let entry = guard.entry(route).or_insert_with(|| HostRoutes {
                 client_name: client_name.to_string(),
                 tls_mode,
                 proxy_protocol,
@@ -400,7 +413,7 @@ impl RoutingTable {
     pub fn kick(&self, client_name: &str) -> Vec<quinn::Connection> {
         let mut guard = self.inner.write();
         let mut conns: Vec<quinn::Connection> = Vec::new();
-        let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut seen: HashSet<usize> = HashSet::new();
         guard.retain(|_, entry| {
             if entry.client_name == client_name {
                 for c in &entry.conns {
@@ -416,30 +429,37 @@ impl RoutingTable {
         conns
     }
 
-    /// Sorted snapshot of active hostnames: those with ≥1 tunnel, plus every
-    /// static local upstream.
+    /// Sorted snapshot of the active hostnames of the public listener: those
+    /// with a tunnel, plus every static local upstream.
     pub fn active_hostnames(&self) -> Vec<String> {
         let guard = self.inner.read();
+        let config = self.config.read();
         let mut hosts: Vec<String> = guard
             .keys()
-            .cloned()
-            .chain(self.config.read().local.keys().cloned())
+            .chain(config.local.keys())
+            .filter(|(listener, _)| listener.is_none())
+            .map(|(_, host)| host.clone())
             .collect();
         hosts.sort();
         hosts.dedup();
         hosts
     }
 
-    /// Resolve `host` to a route. A static local upstream wins over any tunnel
-    /// for the same host (so a dynamic client can't hijack a fronted hostname).
-    /// Otherwise round-robins across the host's tunnels: successive lookups
-    /// cycle through them, skipping any already known closed; if every one is
-    /// dead, returns `None`.
-    pub fn lookup(&self, host: &str) -> Option<Route> {
+    /// Resolve `host` on `listener` (`None` for the public one) to a route. A
+    /// static local upstream wins over any tunnel for the same host (so a
+    /// dynamic client can't hijack a fronted hostname). Otherwise round-robins
+    /// across the host's tunnels: successive lookups cycle through them,
+    /// skipping any already known closed; if every one is dead, returns `None`.
+    pub fn lookup(&self, listener: Option<&str>, host: &str) -> Option<Route> {
         let lowercase = host.to_ascii_lowercase();
 
-        let exact = self.config.read().local.get(&lowercase).cloned();
-        let upstream = exact.or_else(|| self.wildcard_upstream(&lowercase));
+        let exact = self
+            .config
+            .read()
+            .local
+            .get(&key(listener, &lowercase))
+            .cloned();
+        let upstream = exact.or_else(|| self.wildcard_upstream(listener, &lowercase));
 
         if let Some(up) = upstream {
             return Some(Route::Local {
@@ -449,7 +469,7 @@ impl RoutingTable {
         }
 
         let guard = self.inner.read();
-        let entry = guard.get(host)?;
+        let entry = guard.get(&key(listener, host))?;
         let n = entry.conns.len();
         if n == 0 {
             return None;
@@ -499,11 +519,11 @@ mod tests {
             ],
         );
 
-        assert_eq!(port(table.lookup("api.example.com")), Some(3));
-        assert_eq!(port(table.lookup("WWW.example.COM")), Some(2));
-        assert_eq!(port(table.lookup("a.b.example.com")), Some(1));
-        assert_eq!(port(table.lookup("example.com")), Some(1));
-        assert_eq!(port(table.lookup("other.org")), Some(1));
+        assert_eq!(port(table.lookup(None, "api.example.com")), Some(3));
+        assert_eq!(port(table.lookup(None, "WWW.example.COM")), Some(2));
+        assert_eq!(port(table.lookup(None, "a.b.example.com")), Some(1));
+        assert_eq!(port(table.lookup(None, "example.com")), Some(1));
+        assert_eq!(port(table.lookup(None, "other.org")), Some(1));
     }
 
     #[test]
@@ -538,9 +558,9 @@ mod tests {
         );
 
         // No tunnel is connected: the host has no route, not the wildcard's
-        assert!(table.lookup("app.example.com").is_none());
+        assert!(table.lookup(None, "app.example.com").is_none());
         assert!(!table.is_terminated("app.example.com"));
-        assert_eq!(port(table.lookup("www.example.com")), Some(2));
+        assert_eq!(port(table.lookup(None, "www.example.com")), Some(2));
     }
 
     /// The SPOF guard: a panic while a routing-table guard is held must NOT
@@ -572,8 +592,43 @@ mod tests {
         assert!(res.is_err());
 
         // The table must still answer — not panic on a poisoned lock.
-        assert!(table.lookup("anything.example.com").is_none());
+        assert!(table.lookup(None, "anything.example.com").is_none());
         assert!(!table.is_terminated("anything.example.com"));
+        assert!(table.active_hostnames().is_empty());
+    }
+
+    fn on(listener: &str, mut entry: UpstreamEntry) -> UpstreamEntry {
+        entry.listener = Some(listener.into());
+        entry
+    }
+
+    #[test]
+    fn a_host_routes_apart_on_each_listener() {
+        let table = RoutingTable::from_config(
+            &[],
+            &[
+                upstream("example.com", 1, TlsMode::Terminated),
+                on("mx", upstream("example.com", 2, TlsMode::Terminated)),
+                on("mx", upstream("*", 3, TlsMode::Terminated)),
+            ],
+        );
+
+        assert_eq!(port(table.lookup(None, "example.com")), Some(1));
+        assert_eq!(port(table.lookup(Some("mx"), "example.com")), Some(2));
+        assert_eq!(port(table.lookup(Some("mx"), "other.org")), Some(3));
+        assert!(table.lookup(None, "other.org").is_none());
+        assert!(table.lookup(Some("imap"), "example.com").is_none());
+    }
+
+    #[test]
+    fn a_route_of_another_listener_needs_no_cert_on_the_public_one() {
+        let table = RoutingTable::from_config(
+            &[],
+            &[on("mx", upstream("example.com", 2, TlsMode::Terminated))],
+        );
+
+        assert!(!table.is_terminated("example.com"));
+        assert!(!table.routes_to_upstream("example.com"));
         assert!(table.active_hostnames().is_empty());
     }
 }

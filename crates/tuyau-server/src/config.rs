@@ -70,6 +70,56 @@ pub struct ServerConfig {
     /// `client_ca` (mutual TLS).
     #[serde(default)]
     pub client_cas: Vec<ClientCaEntry>,
+    /// Listeners on other ports than the public one. A `[[hostnames]]` or
+    /// `[[upstreams]]` entry with `listener` routes their connections.
+    #[serde(default)]
+    pub listeners: Vec<ListenerEntry>,
+}
+
+/// A listener on its own address, that routes by what its protocol tells.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ListenerEntry {
+    pub name: String,
+    pub addr: SocketAddr,
+    pub protocol: ListenerProtocol,
+    /// The name of the server: in the greeting, and the cert of the TLS that
+    /// the listener terminates.
+    pub server_name: String,
+    /// Name of the issuer of the cert of `server_name`; `None` takes the
+    /// default issuer.
+    #[serde(default)]
+    pub issuer: Option<String>,
+    #[serde(default)]
+    pub tls_cert_file: Option<PathBuf>,
+    #[serde(default)]
+    pub tls_key_file: Option<PathBuf>,
+}
+
+/// How a listener picks the route of a connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ListenerProtocol {
+    /// SMTP, for a mail exchanger: the domain of the first `RCPT TO` is the
+    /// host. The listener terminates STARTTLS and gives the route plaintext
+    /// SMTP.
+    #[default]
+    Smtp,
+}
+
+/// SMTP on `0.0.0.0:25`.
+impl Default for ListenerEntry {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            addr: SocketAddr::from(([0, 0, 0, 0], 25)),
+            protocol: ListenerProtocol::Smtp,
+            server_name: String::new(),
+            issuer: None,
+            tls_cert_file: None,
+            tls_key_file: None,
+        }
+    }
 }
 
 /// A named CA that signs client certs.
@@ -214,6 +264,12 @@ pub struct HostnameEntry {
     /// `required` (default) or `optional`, with `client_ca` only.
     #[serde(default)]
     pub client_auth: Option<ClientAuth>,
+    /// The name of a `[[listeners]]` entry whose connections this route takes;
+    /// `None` for the public listener. On an SMTP listener, `host` is the
+    /// domain of a recipient. Such a route sets no TLS setting: the listener
+    /// holds the cert.
+    #[serde(default)]
+    pub listener: Option<String>,
 }
 
 /// A static local upstream: a hostname served by forwarding to a local address
@@ -236,7 +292,7 @@ pub struct HostnameEntry {
 pub struct UpstreamEntry {
     pub host: String,
     /// Forward to a local TCP address. Exactly one of `local_addr`,
-    /// `local_socket` and `internal_listener` must be set.
+    /// `local_socket` and `internal_upstream` must be set.
     #[serde(default)]
     pub local_addr: Option<SocketAddr>,
     /// Forward to a local Unix domain socket (e.g. `/run/tuyau/app.sock`).
@@ -245,7 +301,7 @@ pub struct UpstreamEntry {
     /// Forward to the internal upstream of this name, that the embedding
     /// program sets. Only with `TunnelServer::start_with` (`dynamic`).
     #[serde(default)]
-    pub internal_listener: Option<String>,
+    pub internal_upstream: Option<String>,
     #[serde(default)]
     pub tls_mode: TlsMode,
     /// Optional cert of this hostname, as in [`HostnameEntry`].
@@ -256,7 +312,7 @@ pub struct UpstreamEntry {
     /// Name of the issuer of its cert, as in [`HostnameEntry`].
     #[serde(default)]
     pub issuer: Option<String>,
-    /// As in [`HostnameEntry`]. Not with `internal_listener`, whose upstream
+    /// As in [`HostnameEntry`]. Not with `internal_upstream`, whose upstream
     /// gets the client in [`InternalConnect`](crate::InternalConnect).
     #[serde(default)]
     pub proxy_protocol: Option<ProxyProtocol>,
@@ -265,6 +321,9 @@ pub struct UpstreamEntry {
     pub client_ca: Option<String>,
     #[serde(default)]
     pub client_auth: Option<ClientAuth>,
+    /// As in [`HostnameEntry`].
+    #[serde(default)]
+    pub listener: Option<String>,
 }
 
 /// No route, and the tunnel listener on `0.0.0.0:4433`.
@@ -285,6 +344,7 @@ impl Default for ServerConfig {
             client_ca_file: None,
             issuers: Vec::new(),
             client_cas: Vec::new(),
+            listeners: Vec::new(),
         }
     }
 }
@@ -314,7 +374,7 @@ impl UpstreamEntry {
     pub fn internal(host: impl Into<String>, name: impl Into<String>, tls_mode: TlsMode) -> Self {
         Self {
             host: host.into(),
-            internal_listener: Some(name.into()),
+            internal_upstream: Some(name.into()),
             tls_mode,
             ..Self::default()
         }
@@ -343,28 +403,21 @@ impl ServerConfig {
             }
         }
 
-        let mut seen_hosts: HashSet<&str> = HashSet::new();
-        for h in &self.hostnames {
-            if !seen_hosts.insert(h.host.as_str()) {
-                return Err(ConfigError::DuplicateHost(h.host.clone()));
-            }
-        }
         // Local upstreams share the hostname namespace: a host can't be both a
-        // tunnel route and a local upstream (nor two upstreams).
-        for u in &self.upstreams {
-            if !seen_hosts.insert(u.host.as_str()) {
-                return Err(ConfigError::DuplicateHost(u.host.clone()));
-            }
-        }
+        // tunnel route and a local upstream (nor two upstreams) on a listener.
+        let hostnames = self.hostnames.iter().map(|h| (&h.listener, &h.host));
+        let upstreams = self.upstreams.iter().map(|u| (&u.listener, &u.host));
+        unique_routes(hostnames.chain(upstreams))?;
+        self.validate_listeners(IssuerNames::Configured)?;
         self.validate_upstream_targets()?;
         self.validate_proxy_protocol()?;
         self.validate_client_auth(ClientCaNames::Configured)?;
         if let Some(u) = self
             .upstreams
             .iter()
-            .find(|u| u.internal_listener.is_some())
+            .find(|u| u.internal_upstream.is_some())
         {
-            return Err(ConfigError::InternalListenerStatic(u.host.clone()));
+            return Err(ConfigError::InternalUpstreamStatic(u.host.clone()));
         }
         self.validate_host_patterns()?;
         self.validate_host_certs()?;
@@ -390,12 +443,8 @@ impl ServerConfig {
     pub fn validate_dynamic(&self) -> Result<(), ConfigError> {
         // Hostnames are backend-owned in dynamic mode, but upstreams are still
         // static config — keep them unique among themselves.
-        let mut seen: HashSet<&str> = HashSet::new();
-        for u in &self.upstreams {
-            if !seen.insert(u.host.as_str()) {
-                return Err(ConfigError::DuplicateHost(u.host.clone()));
-            }
-        }
+        unique_routes(self.upstreams.iter().map(|u| (&u.listener, &u.host)))?;
+        self.validate_listeners(IssuerNames::SetLater)?;
         self.validate_upstream_targets()?;
         self.validate_proxy_protocol()?;
         self.validate_client_auth(ClientCaNames::SetLater)?;
@@ -405,13 +454,93 @@ impl ServerConfig {
         self.validate_issuers(IssuerNames::SetLater)
     }
 
+    /// Listener names and addresses are unique, and a listener has a server
+    /// name and a cert source as a host does. A route names a listener that
+    /// exists, and sets no TLS setting: the listener terminates TLS itself.
+    fn validate_listeners(&self, names: IssuerNames) -> Result<(), ConfigError> {
+        if let (false, Some(listener)) = (cfg!(feature = "smtp"), self.listeners.first()) {
+            return Err(ConfigError::NeedsFeature {
+                setting: format!("listener '{}'", listener.name),
+                feature: "smtp",
+            });
+        }
+
+        let issuers = self.effective_issuers();
+        let mut known = HashSet::new();
+        let mut addrs: HashSet<SocketAddr> = self.public_listen_addr.into_iter().collect();
+        for l in &self.listeners {
+            if !known.insert(l.name.as_str()) {
+                return Err(ConfigError::DuplicateListener(l.name.clone()));
+            }
+            if !addrs.insert(l.addr) {
+                return Err(ConfigError::ListenerAddr(l.name.clone()));
+            }
+            if l.server_name.is_empty() || l.server_name.contains('*') {
+                return Err(ConfigError::ListenerServerName(l.name.clone()));
+            }
+            if l.tls_cert_file.is_some() != l.tls_key_file.is_some() {
+                return Err(ConfigError::HostCertPair(l.name.clone()));
+            }
+            let Some(issuer) = &l.issuer else {
+                continue;
+            };
+            if l.tls_cert_file.is_some() {
+                return Err(ConfigError::IssuerWithCert(l.name.clone()));
+            }
+            if names == IssuerNames::Configured && !issuers.iter().any(|i| &i.name == issuer) {
+                return Err(ConfigError::UnknownIssuer {
+                    host: l.name.clone(),
+                    issuer: issuer.clone(),
+                });
+            }
+        }
+
+        let hostnames = self.hostnames.iter().map(|h| {
+            let cert = h.tls_cert_file.is_some() || h.tls_key_file.is_some();
+            let client_ca = h.client_ca.is_some() || h.client_auth.is_some();
+            let tls = (h.tls_mode, cert, h.issuer.is_some(), client_ca);
+            (&h.host, &h.listener, tls)
+        });
+        let upstreams = self.upstreams.iter().map(|u| {
+            let cert = u.tls_cert_file.is_some() || u.tls_key_file.is_some();
+            let client_ca = u.client_ca.is_some() || u.client_auth.is_some();
+            let tls = (u.tls_mode, cert, u.issuer.is_some(), client_ca);
+            (&u.host, &u.listener, tls)
+        });
+        for (host, listener, (tls_mode, cert, issuer, client_ca)) in hostnames.chain(upstreams) {
+            let Some(listener) = listener else {
+                continue;
+            };
+            if !known.contains(listener.as_str()) {
+                return Err(ConfigError::UnknownListener {
+                    host: host.clone(),
+                    listener: listener.clone(),
+                });
+            }
+            let set = [
+                (tls_mode != TlsMode::Terminated, "tls_mode"),
+                (cert, "cert"),
+                (issuer, "issuer"),
+                (client_ca, "client_ca"),
+            ];
+            if let Some((_, setting)) = set.into_iter().find(|(set, _)| *set) {
+                return Err(ConfigError::ListenerRouteSetting {
+                    host: host.clone(),
+                    listener: listener.clone(),
+                    setting,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Each upstream names exactly one target.
     fn validate_upstream_targets(&self) -> Result<(), ConfigError> {
         for u in &self.upstreams {
             let targets = [
                 u.local_addr.is_some(),
                 u.local_socket.is_some(),
-                u.internal_listener.is_some(),
+                u.internal_upstream.is_some(),
             ];
             if targets.into_iter().filter(|set| *set).count() != 1 {
                 return Err(ConfigError::UpstreamTarget(u.host.clone()));
@@ -426,12 +555,12 @@ impl ServerConfig {
         let hostnames = self
             .hostnames
             .iter()
-            .map(|h| (&h.host, h.tls_mode, h.proxy_protocol, false));
+            .map(|h| (&h.host, h.tls_mode, h.proxy_protocol, false, &h.listener));
         let upstreams = self.upstreams.iter().map(|u| {
-            let internal = u.internal_listener.is_some();
-            (&u.host, u.tls_mode, u.proxy_protocol, internal)
+            let internal = u.internal_upstream.is_some();
+            (&u.host, u.tls_mode, u.proxy_protocol, internal, &u.listener)
         });
-        for (host, tls_mode, proxy_protocol, internal) in hostnames.chain(upstreams) {
+        for (host, tls_mode, proxy_protocol, internal, listener) in hostnames.chain(upstreams) {
             if proxy_protocol.is_none() {
                 continue;
             }
@@ -441,7 +570,8 @@ impl ServerConfig {
                     feature: "proxy-protocol",
                 });
             }
-            if tls_mode == TlsMode::Terminated {
+            // The listener writes the header once per connection of a client
+            if tls_mode == TlsMode::Terminated && listener.is_none() {
                 return Err(ConfigError::ProxyProtocolTerminated(host.clone()));
             }
             if internal {
@@ -669,6 +799,26 @@ impl ServerConfig {
 
         Ok(())
     }
+}
+
+/// A listener has one route at most for a host.
+fn unique_routes<'a>(
+    routes: impl Iterator<Item = (&'a Option<String>, &'a String)>,
+) -> Result<(), ConfigError> {
+    let mut seen = HashSet::new();
+    for (listener, host) in routes {
+        if seen.insert((listener, host)) {
+            continue;
+        }
+        return Err(match listener {
+            None => ConfigError::DuplicateHost(host.clone()),
+            Some(listener) => ConfigError::DuplicateListenerHost {
+                host: host.clone(),
+                listener: listener.clone(),
+            },
+        });
+    }
+    Ok(())
 }
 
 /// Where the `client_ca` names of the entries come from.
@@ -1230,5 +1380,106 @@ mod tests {
         )
         .unwrap();
         assert!(bad_acme.validate_dynamic().is_err());
+    }
+
+    /// A config with a `mx` listener on port 25, and `rest` after it.
+    fn with_listener(rest: &str) -> Result<ServerConfig, ConfigError> {
+        let toml = format!(
+            "listen_addr = \"0.0.0.0:4433\"\npublic_listen_addr = \"0.0.0.0:443\"\n\
+             [[clients]]\nname = \"home\"\n\
+             token = \"0000000000000000000000000000000000000000000000000000000000000001\"\n\
+             [[listeners]]\nname = \"mx\"\naddr = \"0.0.0.0:25\"\nprotocol = \"smtp\"\n\
+             server_name = \"mx.example.com\"\n{rest}"
+        );
+        let config = ServerConfig::from_toml_str(&toml)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    const MAIL: &str =
+        "[[hostnames]]\nhost = \"example.com\"\nclient = \"home\"\nlistener = \"mx\"\n";
+
+    #[test]
+    fn a_host_has_a_route_on_each_listener() {
+        let config = with_listener(&format!(
+            "{MAIL}proxy_protocol = \"v2\"\n\
+             [[hostnames]]\nhost = \"example.com\"\nclient = \"home\"\n\
+             [[upstreams]]\nhost = \"*\"\nlistener = \"mx\"\nlocal_addr = \"127.0.0.1:2525\"\n"
+        ))
+        .unwrap();
+
+        assert_eq!(config.listeners[0].protocol, ListenerProtocol::Smtp);
+        assert_eq!(config.hostnames[0].listener.as_deref(), Some("mx"));
+        assert_eq!(config.hostnames[1].listener, None);
+
+        assert!(matches!(
+            with_listener(&format!("{MAIL}{MAIL}")),
+            Err(ConfigError::DuplicateListenerHost { listener, .. }) if listener == "mx"
+        ));
+    }
+
+    #[test]
+    fn a_route_names_a_listener_that_exists_and_sets_no_tls() {
+        assert!(matches!(
+            with_listener(&MAIL.replace("\"mx\"", "\"imap\"")),
+            Err(ConfigError::UnknownListener { listener, .. }) if listener == "imap"
+        ));
+        for (line, setting) in [
+            ("tls_mode = \"passthrough\"", "tls_mode"),
+            ("issuer = \"le\"", "issuer"),
+            (
+                "tls_cert_file = \"a.pem\"\ntls_key_file = \"a.key\"",
+                "cert",
+            ),
+            ("client_ca = \"home\"", "client_ca"),
+        ] {
+            assert!(
+                matches!(
+                    with_listener(&format!("{MAIL}{line}\n")),
+                    Err(ConfigError::ListenerRouteSetting { setting: s, .. }) if s == setting
+                ),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_listener_has_its_own_name_address_and_server_name() {
+        let second = |fields: &str| {
+            with_listener(&format!("[[listeners]]\nprotocol = \"smtp\"\n{fields}\n"))
+        };
+
+        assert!(
+            second("name = \"mx2\"\naddr = \"0.0.0.0:2525\"\nserver_name = \"mx2.example.com\"")
+                .is_ok()
+        );
+        assert!(matches!(
+            second("name = \"mx\"\naddr = \"0.0.0.0:2525\"\nserver_name = \"a.example.com\""),
+            Err(ConfigError::DuplicateListener(_))
+        ));
+        assert!(matches!(
+            second("name = \"mx2\"\naddr = \"0.0.0.0:25\"\nserver_name = \"a.example.com\""),
+            Err(ConfigError::ListenerAddr(_))
+        ));
+        assert!(matches!(
+            second("name = \"web\"\naddr = \"0.0.0.0:443\"\nserver_name = \"a.example.com\""),
+            Err(ConfigError::ListenerAddr(_))
+        ));
+        assert!(matches!(
+            second("name = \"mx2\"\naddr = \"0.0.0.0:2525\"\nserver_name = \"*.example.com\""),
+            Err(ConfigError::ListenerServerName(_))
+        ));
+        assert!(matches!(
+            second(
+                "name = \"mx2\"\naddr = \"0.0.0.0:2525\"\nserver_name = \"a.example.com\"\nissuer = \"nope\""
+            ),
+            Err(ConfigError::UnknownIssuer { .. })
+        ));
+        assert!(matches!(
+            second(
+                "name = \"mx2\"\naddr = \"0.0.0.0:2525\"\nserver_name = \"a.example.com\"\ntls_cert_file = \"a.pem\""
+            ),
+            Err(ConfigError::HostCertPair(_))
+        ));
     }
 }

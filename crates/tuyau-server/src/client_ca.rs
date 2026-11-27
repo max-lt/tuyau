@@ -119,13 +119,17 @@ impl ClientCas {
     }
 
     pub(crate) fn set_config_hosts(&self, config: &ServerConfig) {
+        // A route of another listener takes no client CA, and must not hide the
+        // one of the same host on the public listener
         let hostnames = config
             .hostnames
             .iter()
+            .filter(|h| h.listener.is_none())
             .map(|h| (&h.host, &h.client_ca, h.client_auth));
         let upstreams = config
             .upstreams
             .iter()
+            .filter(|u| u.listener.is_none())
             .map(|u| (&u.host, &u.client_ca, u.client_auth));
         let hosts = hostnames
             .chain(upstreams)

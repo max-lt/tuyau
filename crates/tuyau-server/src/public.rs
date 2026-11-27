@@ -468,7 +468,7 @@ where
         }
 
         // Real request → forward plaintext to the live backend, or close if none.
-        match routes.lookup(&sni) {
+        match routes.lookup(None, &sni) {
             Some(Route::Tunnel(entry)) => {
                 tracing::info!(peer = %peer, sni = %sni, target = %format!("tunnel:{}", entry.client_name), "public connection routed (terminated)");
                 let header = ends.proxy_header(entry.proxy_protocol);
@@ -505,7 +505,7 @@ where
         // Passthrough — forward raw bytes (ClientHello included). No termination,
         // no plaintext on this box: the privacy guarantee. The downstream (tunnel
         // or local upstream) terminates its own TLS.
-        match routes.lookup(&sni) {
+        match routes.lookup(None, &sni) {
             Some(Route::Tunnel(entry)) => {
                 tracing::info!(peer = %peer, sni = %sni, target = %format!("tunnel:{}", entry.client_name), "public connection routed (passthrough)");
                 let header = ends.proxy_header(entry.proxy_protocol);

@@ -5,13 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["mtls", "proxy-protocol"]
+default = ["mtls", "proxy-protocol", "smtp"]
 # Mutual TLS per host: `client_cas`, and `client_ca` on a host. Without it, a
 # config that sets them is refused.
 mtls = []
 # The PROXY protocol header to an upstream: `proxy_protocol` on a host. Without
 # it, a config that sets it is refused.
 proxy-protocol = []
+# Listeners on other ports than the public one: `[[listeners]]`, and `listener`
+# on a route. Without it, a config that sets them is refused.
+smtp = []
 # Expose the dynamic routing seam (RoutingBackend + TunnelServer::start_with)
 # for embedders such as a managed control plane. Off by default: the self-host
 # binary stays static/config-file only.

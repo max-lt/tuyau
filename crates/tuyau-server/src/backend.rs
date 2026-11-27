@@ -20,8 +20,11 @@ pub struct GrantedHost {
     pub tls_mode: TlsMode,
     /// As `proxy_protocol` of [`HostnameEntry`]. The core writes the header at
     /// the start of the tunnel stream, so the client passes it to its upstream.
-    /// Ignored in `terminated` mode.
+    /// Ignored in `terminated` mode, except on a listener.
     pub proxy_protocol: Option<ProxyProtocol>,
+    /// As `listener` of [`HostnameEntry`]: the route takes the connections of
+    /// this listener; `None` for the public one.
+    pub listener: Option<String>,
 }
 
 /// The core's sole policy input. The server calls [`RoutingBackend::admit`] when
@@ -98,6 +101,7 @@ impl StaticConfig {
                 host: h.host.clone(),
                 tls_mode: h.tls_mode,
                 proxy_protocol: h.proxy_protocol,
+                listener: h.listener.clone(),
             })
             .collect();
 
@@ -348,5 +352,26 @@ mod tests {
             grant.hostnames.is_empty(),
             "snapshot ignores later mutations"
         );
+    }
+
+    #[tokio::test]
+    async fn a_grant_keeps_the_listener_of_a_hostname() {
+        let mail = HostnameEntry {
+            listener: Some("mx".into()),
+            ..host("example.com", "a", TlsMode::Terminated)
+        };
+        let b = backend(
+            vec![client("a", TOK_A, Balance::LastWriteWins)],
+            vec![host("example.com", "a", TlsMode::Terminated), mail],
+        );
+
+        let grant = b.admit(&TOK_A).await.expect("admitted");
+
+        let listeners: Vec<_> = grant
+            .hostnames
+            .iter()
+            .map(|h| h.listener.as_deref())
+            .collect();
+        assert_eq!(listeners, [None, Some("mx")]);
     }
 }

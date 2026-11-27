@@ -1,4 +1,4 @@
-//! Internal upstreams: an upstream with `internal_listener = "<name>"` reaches
+//! Internal upstreams: an upstream with `internal_upstream = "<name>"` reaches
 //! the [`InternalUpstream`] that the embedding program set under that name.
 //! The core gives it the facts of each public connection and takes a byte
 //! stream back; where the stream leads is up to the embedder.
@@ -28,7 +28,7 @@ use crate::public::UPSTREAM_CONNECT_TIMEOUT;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct InternalConnect {
-    /// The `internal_listener` of the upstream entry.
+    /// The `internal_upstream` of the upstream entry.
     pub name: String,
     /// The SNI of the public connection.
     pub hostname: String,
@@ -44,7 +44,7 @@ pub trait InternalStream: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> InternalStream for T {}
 
-/// Serves the upstreams with `internal_listener = "<name>"`, set with
+/// Serves the upstreams with `internal_upstream = "<name>"`, set with
 /// [`TunnelServer::set_internal_upstream`](crate::TunnelServer::set_internal_upstream).
 /// An error gets the client a 502, as a stopped `local_addr` does.
 #[async_trait]

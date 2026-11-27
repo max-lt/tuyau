@@ -24,7 +24,8 @@ mod sni;
 pub use capabilities::Capabilities;
 pub use config::{
     AcmeSection, Balance, ClientAuth, ClientCaEntry, ClientEntry, HostnameEntry, IssuerEntry,
-    IssuerKind, ProxyProtocol, ServerConfig, TerminatedHost, TlsMode, UpstreamEntry,
+    IssuerKind, ListenerEntry, ListenerProtocol, ProxyProtocol, ServerConfig, TerminatedHost,
+    TlsMode, UpstreamEntry,
 };
 pub use error::{CertError, ConfigError, ServerError};
 pub use issuers::{HostIssuer, IssuerChoice};
@@ -54,7 +55,7 @@ pub use backend::{ClientGrant, GrantedHost, RoutingBackend};
 #[cfg(feature = "dynamic")]
 pub use control::{ControlEvent, TunnelInfo};
 
-/// The upstreams with `internal_listener`, served by the embedder: see
+/// The upstreams with `internal_upstream`, served by the embedder: see
 /// [`InternalUpstream`] and [`TunnelServer::set_internal_upstream`].
 /// [`InternalListener::channel`] serves one in the same process. Behind the
 /// `dynamic` feature.

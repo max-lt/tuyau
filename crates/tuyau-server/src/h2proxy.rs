@@ -217,7 +217,7 @@ async fn proxy(
     set_client_address(req.headers_mut(), peer, caller.client);
     set_cert_headers(req.headers_mut(), &caller.cert);
 
-    match routes.lookup(&sni) {
+    match routes.lookup(None, &sni) {
         Some(Route::Tunnel(entry)) => {
             let Some((send, recv)) = open_tunnel_stream(&entry, None, &sni, peer).await else {
                 return Ok(bad_gateway(&error_502));

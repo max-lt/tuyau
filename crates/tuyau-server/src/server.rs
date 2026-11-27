@@ -15,9 +15,9 @@ use tuyau_protocol::{ALPN, FrameCodec, Hello, HelloResponse};
 use crate::backend::{RoutingBackend, StaticBackend};
 use crate::cert::{self, CertMaterial};
 use crate::client_ca::ClientCas;
-use crate::config::ServerConfig;
 #[cfg(feature = "dynamic")]
 use crate::config::{ClientCaEntry, IssuerEntry, TerminatedHost};
+use crate::config::{ListenerEntry, ServerConfig};
 use crate::control::{Control, TunnelInfo};
 use crate::error::ServerError;
 use crate::host_certs::{HostCertResolver, HostCerts};
@@ -93,6 +93,7 @@ struct Fixed {
     client_ca_file: Option<PathBuf>,
     error_502_file: Option<PathBuf>,
     max_public_connections: Option<usize>,
+    listeners: Vec<ListenerEntry>,
 }
 
 impl Fixed {
@@ -104,6 +105,7 @@ impl Fixed {
             client_ca_file: config.client_ca_file.clone(),
             error_502_file: config.error_502_file.clone(),
             max_public_connections: config.max_public_connections,
+            listeners: config.listeners.clone(),
         }
     }
 }
@@ -147,8 +149,8 @@ impl TunnelServer {
     /// entries, the issuers and, in static mode, the clients and hostnames.
     /// Everything loads first, so an error changes nothing. A connected tunnel
     /// keeps its routes until it reconnects. The listen addresses, the tunnel
-    /// cert, `client_ca_file`, `error_502_file` and `max_public_connections`
-    /// need a restart: a change to them is logged and left out. In dynamic
+    /// cert, `client_ca_file`, `error_502_file`, `max_public_connections` and
+    /// `listeners` need a restart: a change to them is logged and left out. In dynamic
     /// mode, call [`TunnelServer::set_terminated_domains`] after it.
     pub fn reload(&self, config: ServerConfig) -> Result<(), ServerError> {
         let (static_backend, seed) = match &self.mode {
@@ -179,7 +181,8 @@ impl TunnelServer {
         if Fixed::of(&config) != self.fixed {
             tracing::warn!(
                 "reload leaves out listen_addr, public_listen_addr, tunnel_cert_dir, \
-                 client_ca_file, error_502_file and max_public_connections: they need a restart"
+                 client_ca_file, error_502_file, max_public_connections and listeners: \
+                 they need a restart"
             );
         }
 
@@ -343,7 +346,7 @@ impl TunnelServer {
         })
     }
 
-    /// Serve the upstreams with `internal_listener = "<name>"` with
+    /// Serve the upstreams with `internal_upstream = "<name>"` with
     /// `upstream`, in place of the one set before. A connection to a name
     /// without an upstream gets a 502, as a stopped `local_addr` does. Behind
     /// the `dynamic` feature.

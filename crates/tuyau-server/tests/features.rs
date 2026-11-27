@@ -60,3 +60,25 @@ fn test_without_proxy_protocol_the_setting_is_refused() {
         "{err}"
     );
 }
+
+#[cfg(not(feature = "smtp"))]
+#[test]
+fn test_without_smtp_a_listener_is_refused() {
+    let cfg = tuyau_server::ServerConfig {
+        listeners: vec![tuyau_server::ListenerEntry {
+            name: "mx".into(),
+            server_name: "mx.example.com".into(),
+            ..Default::default()
+        }],
+        upstreams: vec![tuyau_server::UpstreamEntry::tcp(
+            "example.com",
+            "127.0.0.1:2525".parse().unwrap(),
+            tuyau_server::TlsMode::Terminated,
+        )],
+        ..Default::default()
+    };
+
+    let err = cfg.validate().unwrap_err();
+
+    assert!(err.to_string().contains("`smtp` feature"), "{err}");
+}

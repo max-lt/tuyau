@@ -1,4 +1,4 @@
-//! Upstreams with `internal_listener`: the public listener reaches the
+//! Upstreams with `internal_upstream`: the public listener reaches the
 //! `InternalUpstream` that the embedding program set under that name.
 #![cfg(feature = "axum")]
 
@@ -85,7 +85,7 @@ async fn get_root(public: SocketAddr) -> (u16, String, SocketAddr) {
 }
 
 #[tokio::test]
-async fn test_an_axum_app_on_an_internal_listener_sees_the_public_client() {
+async fn test_an_axum_app_on_an_internal_upstream_sees_the_public_client() {
     let dir = tempfile::TempDir::new().unwrap();
     let (server, public) = start(&dir, TlsMode::Terminated).await;
     let (upstream, listener) = InternalListener::channel();
@@ -209,14 +209,14 @@ async fn test_a_passthrough_listener_gets_the_raw_client_hello() {
 }
 
 #[tokio::test]
-async fn test_a_static_server_refuses_an_internal_listener() {
+async fn test_a_static_server_refuses_an_internal_upstream() {
     let dir = tempfile::TempDir::new().unwrap();
 
     let started = TunnelServer::start(config(&dir, TlsMode::Terminated)).await;
 
     assert!(matches!(
         started,
-        Err(ServerError::Config(ConfigError::InternalListenerStatic(_)))
+        Err(ServerError::Config(ConfigError::InternalUpstreamStatic(_)))
     ));
 }
 

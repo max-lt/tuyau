@@ -43,17 +43,39 @@ pub enum ConfigError {
     #[error("duplicate hostname: {0}")]
     DuplicateHost(String),
 
+    #[error("duplicate host '{host}' on listener '{listener}'")]
+    DuplicateListenerHost { host: String, listener: String },
+
+    #[error("listener '{0}' is defined twice")]
+    DuplicateListener(String),
+
+    #[error("listener '{0}' takes the address of another listener or of the public listener")]
+    ListenerAddr(String),
+
+    #[error("listener '{0}' needs a server_name, a name without '*'")]
+    ListenerServerName(String),
+
+    #[error("'{host}' names listener '{listener}', which is not in listeners")]
+    UnknownListener { host: String, listener: String },
+
+    #[error("'{host}' is on listener '{listener}', whose routes take no {setting}")]
+    ListenerRouteSetting {
+        host: String,
+        listener: String,
+        setting: &'static str,
+    },
+
     #[error("hostname '{host}' references unknown client '{client}'")]
     UnknownClient { host: String, client: String },
 
     #[error("acme.contact must be a mailto: URL, got '{0}'")]
     AcmeContact(String),
 
-    #[error("upstream '{0}' must set exactly one of local_addr / local_socket / internal_listener")]
+    #[error("upstream '{0}' must set exactly one of local_addr / local_socket / internal_upstream")]
     UpstreamTarget(String),
 
-    #[error("upstream '{0}' sets internal_listener, which needs a program that embeds the server")]
-    InternalListenerStatic(String),
+    #[error("upstream '{0}' sets internal_upstream, which needs a program that embeds the server")]
+    InternalUpstreamStatic(String),
 
     #[error("{setting} needs the `{feature}` feature")]
     NeedsFeature {
@@ -77,7 +99,7 @@ pub enum ConfigError {
     ProxyProtocolTerminated(String),
 
     #[error(
-        "upstream '{0}' sets proxy_protocol and internal_listener, which gets the client without it"
+        "upstream '{0}' sets proxy_protocol and internal_upstream, which gets the client without it"
     )]
     ProxyProtocolInternal(String),
 
