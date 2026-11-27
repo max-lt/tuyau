@@ -32,9 +32,46 @@ const HEADERS: [&str; 5] = [
 
 /// A CA in `dir`, and a client cert it signs for `CN=laptop`.
 struct Pki {
+    ca: rcgen::Certificate,
+    ca_key: rcgen::KeyPair,
     ca_file: PathBuf,
-    laptop: CertificateDer<'static>,
-    laptop_key: rcgen::KeyPair,
+    laptop: Client,
+}
+
+/// A client cert and its key.
+struct Client {
+    cert: CertificateDer<'static>,
+    key: rcgen::KeyPair,
+}
+
+impl Pki {
+    fn issue(&self, name: &str, serial: u8) -> Client {
+        issue(&self.ca, &self.ca_key, name, serial)
+    }
+
+    /// A CRL of the CA that revokes `serials`, in `path`.
+    fn revoke(&self, path: &Path, serials: &[u8]) {
+        let now = rcgen::date_time_ymd(2026, 1, 1);
+        let crl = rcgen::CertificateRevocationListParams {
+            this_update: now,
+            next_update: rcgen::date_time_ymd(2036, 1, 1),
+            crl_number: rcgen::SerialNumber::from(vec![1]),
+            issuing_distribution_point: None,
+            revoked_certs: serials
+                .iter()
+                .map(|serial| rcgen::RevokedCertParams {
+                    serial_number: rcgen::SerialNumber::from(vec![*serial]),
+                    revocation_time: now,
+                    reason_code: None,
+                    invalidity_date: None,
+                })
+                .collect(),
+            key_identifier_method: rcgen::KeyIdMethod::Sha256,
+        }
+        .signed_by(&self.ca, &self.ca_key)
+        .unwrap();
+        std::fs::write(path, crl.pem().unwrap()).unwrap();
+    }
 }
 
 fn pki(dir: &Path, name: &str) -> Pki {
@@ -44,22 +81,35 @@ fn pki(dir: &Path, name: &str) -> Pki {
     ca_params
         .distinguished_name
         .push(rcgen::DnType::CommonName, format!("{name} root"));
+    ca_params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
     let ca = ca_params.self_signed(&ca_key).unwrap();
     let ca_file = dir.join(format!("{name}.pem"));
     std::fs::write(&ca_file, ca.pem()).unwrap();
 
-    let laptop_key = rcgen::KeyPair::generate().unwrap();
+    let laptop = issue(&ca, &ca_key, "laptop", 0x2a);
+    Pki {
+        ca,
+        ca_key,
+        ca_file,
+        laptop,
+    }
+}
+
+/// A client cert for `CN=<name>` with `serial`, signed by `ca`.
+fn issue(ca: &rcgen::Certificate, ca_key: &rcgen::KeyPair, name: &str, serial: u8) -> Client {
+    let key = rcgen::KeyPair::generate().unwrap();
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, "laptop");
-    params.serial_number = Some(rcgen::SerialNumber::from(vec![0x2a]));
-    let laptop = params.signed_by(&laptop_key, &ca, &ca_key).unwrap();
-
-    Pki {
-        ca_file,
-        laptop: laptop.der().clone(),
-        laptop_key,
+        .push(rcgen::DnType::CommonName, name);
+    params.serial_number = Some(rcgen::SerialNumber::from(vec![serial]));
+    let cert = params.signed_by(&key, ca, ca_key).unwrap();
+    Client {
+        cert: cert.der().clone(),
+        key,
     }
 }
 
@@ -136,6 +186,7 @@ async fn start(dir: &Path, ca_file: PathBuf, upstreams: Vec<UpstreamEntry>) -> T
         client_cas: vec![ClientCaEntry {
             name: "home".into(),
             cert_file: ca_file,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -190,16 +241,16 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
     }
 }
 
-fn connector(alpn: &[u8], cert: Option<&Pki>) -> TlsConnector {
+fn connector(alpn: &[u8], cert: Option<&Client>) -> TlsConnector {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoVerify(provider)));
     let mut tls = match cert {
-        Some(pki) => {
-            let key = PrivateKeyDer::try_from(pki.laptop_key.serialize_der()).unwrap();
+        Some(client) => {
+            let key = PrivateKeyDer::try_from(client.key.serialize_der()).unwrap();
             builder
-                .with_client_auth_cert(vec![pki.laptop.clone()], key)
+                .with_client_auth_cert(vec![client.cert.clone()], key)
                 .unwrap()
         }
         None => builder.with_no_client_auth(),
@@ -216,7 +267,7 @@ async fn backend_saw(
     public: SocketAddr,
     sni: &str,
     alpn: &[u8],
-    cert: Option<&Pki>,
+    cert: Option<&Client>,
     headers: &[(&str, &str)],
 ) -> Option<String> {
     let tcp = TcpStream::connect(public).await.unwrap();
@@ -255,7 +306,7 @@ async fn backend_saw(
 }
 
 /// Whether "ping" sent to `sni` with `cert`, without ALPN, comes back.
-async fn echoes(public: SocketAddr, sni: &str, cert: Option<&Pki>) -> bool {
+async fn echoes(public: SocketAddr, sni: &str, cert: Option<&Client>) -> bool {
     let tcp = TcpStream::connect(public).await.unwrap();
     let name = ServerName::try_from(sni.to_string()).unwrap();
     let Ok(mut stream) = connector(b"", cert).connect(name, tcp).await else {
@@ -278,10 +329,10 @@ async fn test_a_required_host_tells_the_upstream_who_the_client_is() {
     let server = start(dir.path(), home.ca_file.clone(), vec![upstream]).await;
     let public = server.public_local_addr().unwrap();
 
-    let fingerprint = hex::encode(Sha256::digest(&home.laptop));
+    let fingerprint = hex::encode(Sha256::digest(&home.laptop.cert));
     let expected = format!("SUCCESS|CN=laptop|CN=home root|2a|{fingerprint}");
     for alpn in [b"http/1.1".as_slice(), b"h2", b""] {
-        let saw = backend_saw(public, "app.test", alpn, Some(&home), &[]).await;
+        let saw = backend_saw(public, "app.test", alpn, Some(&home.laptop), &[]).await;
         assert_eq!(saw.as_deref(), Some(expected.as_str()), "{alpn:?}");
     }
     server.shutdown().await;
@@ -299,7 +350,7 @@ async fn test_a_required_host_closes_a_client_without_a_good_cert() {
 
     for alpn in [b"http/1.1".as_slice(), b"h2"] {
         let no_cert = backend_saw(public, "app.test", alpn, None, &[]).await;
-        let other_ca = backend_saw(public, "app.test", alpn, Some(&stranger), &[]).await;
+        let other_ca = backend_saw(public, "app.test", alpn, Some(&stranger.laptop), &[]).await;
 
         assert_eq!(no_cert, None, "{alpn:?}");
         assert_eq!(other_ca, None, "{alpn:?}");
@@ -359,7 +410,7 @@ async fn test_a_tls_offload_host_checks_the_cert_too() {
     let server = start(dir.path(), home.ca_file.clone(), vec![upstream]).await;
     let public = server.public_local_addr().unwrap();
 
-    assert!(echoes(public, "db.test", Some(&home)).await);
+    assert!(echoes(public, "db.test", Some(&home.laptop)).await);
     assert!(!echoes(public, "db.test", None).await);
     server.shutdown().await;
 }
@@ -391,6 +442,37 @@ async fn test_a_reload_without_client_ca_opens_the_host() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn test_a_cert_in_the_crl_is_refused_and_the_others_pass() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = pki(dir.path(), "home");
+    let phone = home.issue("phone", 0x2b);
+    let crl_file = dir.path().join("home.crl");
+    home.revoke(&crl_file, &[0x2a]);
+    let backend = spawn_cert_backend().await;
+    let cfg = ServerConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        public_listen_addr: Some("127.0.0.1:0".parse().unwrap()),
+        tunnel_cert_dir: Some(dir.path().to_path_buf()),
+        upstreams: vec![mutual("app.test", backend, TlsMode::Terminated, None)],
+        client_cas: vec![ClientCaEntry {
+            name: "home".into(),
+            cert_file: home.ca_file.clone(),
+            crl_file: Some(crl_file),
+        }],
+        ..Default::default()
+    };
+    let server = TunnelServer::start(cfg).await.unwrap();
+    let public = server.public_local_addr().unwrap();
+
+    let revoked = backend_saw(public, "app.test", b"http/1.1", Some(&home.laptop), &[]).await;
+    let other = backend_saw(public, "app.test", b"http/1.1", Some(&phone), &[]).await;
+
+    assert_eq!(revoked, None);
+    assert!(other.is_some_and(|saw| saw.contains("CN=phone")));
+    server.shutdown().await;
+}
+
 fn config_with(upstream: UpstreamEntry, client_cas: Vec<ClientCaEntry>) -> ServerConfig {
     ServerConfig {
         upstreams: vec![upstream],
@@ -403,6 +485,7 @@ fn home(cert_file: &str) -> ClientCaEntry {
     ClientCaEntry {
         name: "home".into(),
         cert_file: cert_file.into(),
+        ..Default::default()
     }
 }
 
@@ -457,6 +540,7 @@ async fn test_a_client_ca_file_that_does_not_load_fails_the_start() {
         client_cas: vec![ClientCaEntry {
             name: "home".into(),
             cert_file: missing,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -526,14 +610,15 @@ async fn test_an_embedder_sets_the_client_cas_and_the_host_that_asks_for_one() {
     }]);
 
     // No CA of that name yet: refused, cert or not
-    let unknown_ca = backend_saw(public, "app.test", b"http/1.1", Some(&home), &[]).await;
+    let unknown_ca = backend_saw(public, "app.test", b"http/1.1", Some(&home.laptop), &[]).await;
     server
         .set_client_cas(vec![ClientCaEntry {
             name: "home".into(),
             cert_file: home.ca_file.clone(),
+            ..Default::default()
         }])
         .unwrap();
-    let with_cert = backend_saw(public, "app.test", b"http/1.1", Some(&home), &[]).await;
+    let with_cert = backend_saw(public, "app.test", b"http/1.1", Some(&home.laptop), &[]).await;
     let no_cert = backend_saw(public, "app.test", b"http/1.1", None, &[]).await;
 
     assert_eq!(unknown_ca, None);

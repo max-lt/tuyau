@@ -124,9 +124,13 @@ impl Drop for IpPermit {
 #[derive(Debug, Clone)]
 pub(crate) enum ClientCert {
     Any,
-    /// Only a cert signed by one of these roots; a client without a cert ends
-    /// its handshake (ACME validators have none) and is closed after it.
-    SignedBy(Arc<rustls::RootCertStore>),
+    /// Only a cert signed by one of these roots, and not in one of the CRLs;
+    /// a client without a cert ends its handshake (ACME validators have none)
+    /// and is closed after it.
+    SignedBy {
+        roots: Arc<rustls::RootCertStore>,
+        crls: Vec<rustls::pki_types::CertificateRevocationListDer<'static>>,
+    },
 }
 
 /// The TLS configs of the public listener, by host.
@@ -170,9 +174,12 @@ pub(crate) fn build_rustls_config(
 
     let builder = match client_cert {
         ClientCert::Any => builder.with_no_client_auth(),
-        ClientCert::SignedBy(roots) => {
+        ClientCert::SignedBy { roots, crls } => {
+            // A CRL of the CA lists the certs it signed, not the CA itself
             let verifier =
                 rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider)
+                    .with_crls(crls)
+                    .only_check_end_entity_revocation()
                     .allow_unauthenticated()
                     .build()
                     .map_err(|e| ServerError::ClientCa(e.to_string()))?;

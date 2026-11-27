@@ -73,7 +73,7 @@ impl ClientCas {
         client_cert: ClientCert,
         config: &ServerConfig,
     ) -> Result<Self, ServerError> {
-        let proxy = matches!(client_cert, ClientCert::SignedBy(_));
+        let proxy = matches!(client_cert, ClientCert::SignedBy { .. });
         let server_wide = Arc::new(build_rustls_config(resolver.clone(), client_cert)?);
         let cas = Self {
             resolver,
@@ -103,8 +103,12 @@ impl ClientCas {
             .iter()
             .map(|entry| {
                 let roots = Arc::new(crate::cert::load_roots(&entry.cert_file)?);
-                let config =
-                    build_rustls_config(self.resolver.clone(), ClientCert::SignedBy(roots))?;
+                let crls = match &entry.crl_file {
+                    Some(path) => crate::cert::load_crls(path)?,
+                    None => Vec::new(),
+                };
+                let client_cert = ClientCert::SignedBy { roots, crls };
+                let config = build_rustls_config(self.resolver.clone(), client_cert)?;
                 Ok((entry.name.clone(), Arc::new(config)))
             })
             .collect()
@@ -202,7 +206,7 @@ pub(crate) fn cert_headers(chain: Option<&[CertificateDer<'_>]>) -> Vec<(HeaderN
     if let Ok((_, cert)) = x509_parser::parse_x509_certificate(leaf) {
         headers.push((SUBJECT.clone(), ascii(&cert.subject().to_string())));
         headers.push((ISSUER.clone(), ascii(&cert.issuer().to_string())));
-        headers.push((SERIAL.clone(), ascii(&cert.raw_serial_as_string())));
+        headers.push((SERIAL.clone(), ascii(&hex::encode(cert.raw_serial()))));
     }
     headers
 }
@@ -262,7 +266,7 @@ mod tests {
         assert_eq!(headers[&VERIFIED], "SUCCESS");
         assert_eq!(headers[&SUBJECT], "CN=laptop");
         assert_eq!(headers[&ISSUER], "CN=laptop");
-        assert_eq!(headers[&SERIAL], "01:ab");
+        assert_eq!(headers[&SERIAL], "01ab");
         assert_eq!(headers[&FINGERPRINT], hex::encode(Sha256::digest(&der)));
     }
 

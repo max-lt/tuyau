@@ -127,6 +127,9 @@ pub enum CertError {
     #[error("pem: no certificate found in {0}")]
     PemNoCert(String),
 
+    #[error("pem: no CRL found in {0}")]
+    PemNoCrl(String),
+
     #[error("ca: {0} is not a CA cert: {1}")]
     BadCa(String, String),
 

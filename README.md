@@ -93,10 +93,11 @@ a local service.
   entry. `client_auth = "required"` (default) closes a connection without a
   good cert; `"optional"` lets it in. An HTTP upstream gets
   `X-Client-Cert-Verified` (`SUCCESS` or `NONE`), `-Subject`, `-Issuer`,
-  `-Serial` and `-Fingerprint` (SHA-256 of the cert); the server removes the
-  ones the client sent, on every terminated host. A host with `client_ca` does
-  not take `client_ca_file`. With the `dynamic` feature, `set_client_cas`
-  replaces the CAs and `TerminatedHost` names one.
+  `-Serial` and `-Fingerprint` (lowercase hex; the fingerprint is the SHA-256
+  of the cert); the server removes the ones the client sent, on every
+  terminated host. A host with `client_ca` does not take `client_ca_file`. A CA can have a `crl_file`: the certs it lists
+  are refused, and a reload reads it again. With the `dynamic` feature,
+  `set_client_cas` replaces the CAs and `TerminatedHost` names one.
 - **Client address**: on a `terminated` host, each HTTP request reaches the
   backend with `X-Real-IP` and `X-Forwarded-For` set to the client address.
   When the connection passed the `client_ca_file` check, that address comes

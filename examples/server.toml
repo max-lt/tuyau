@@ -138,6 +138,7 @@ tls_mode = "passthrough"
 # [[client_cas]]
 # name = "home"
 # cert_file = "/etc/tuyau/home-root.pem"
+# crl_file = "/etc/tuyau/home.crl"   # optional: the certs it lists are refused
 #
 # [[upstreams]]
 # host = "admin.example.org"

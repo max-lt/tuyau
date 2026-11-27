@@ -254,7 +254,10 @@ impl TunnelServer {
                 let resolver = host_certs.resolver(issuers.clone());
                 let host_certs = resolver.clone();
                 let client_cert = match &config.client_ca_file {
-                    Some(path) => public::ClientCert::SignedBy(Arc::new(cert::load_roots(path)?)),
+                    Some(path) => public::ClientCert::SignedBy {
+                        roots: Arc::new(cert::load_roots(path)?),
+                        crls: Vec::new(),
+                    },
                     None => public::ClientCert::Any,
                 };
 
@@ -517,6 +520,9 @@ fn check_files(config: &ServerConfig) -> Result<(), ServerError> {
     }
     for ca in &config.client_cas {
         cert::load_roots(&ca.cert_file)?;
+        if let Some(path) = &ca.crl_file {
+            cert::load_crls(path)?;
+        }
     }
 
     Ok(())

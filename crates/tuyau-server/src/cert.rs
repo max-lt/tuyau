@@ -85,6 +85,21 @@ pub fn load_roots(path: &Path) -> Result<rustls::RootCertStore, CertError> {
     Ok(roots)
 }
 
+/// The CRLs of a PEM file: at least one.
+pub fn load_crls(
+    path: &Path,
+) -> Result<Vec<rustls::pki_types::CertificateRevocationListDer<'static>>, CertError> {
+    let file = open(path)?;
+    let mut reader = BufReader::new(file);
+    let crls = rustls_pemfile::crls(&mut reader).collect::<Result<Vec<_>, _>>()?;
+
+    if crls.is_empty() {
+        return Err(CertError::PemNoCrl(path.display().to_string()));
+    }
+
+    Ok(crls)
+}
+
 /// Open `path`, naming it in the error.
 fn open(path: &Path) -> Result<fs::File, CertError> {
     fs::File::open(path).map_err(|e| CertError::Open(path.display().to_string(), e))

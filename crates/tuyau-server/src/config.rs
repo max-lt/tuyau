@@ -78,6 +78,10 @@ pub struct ClientCaEntry {
     pub name: String,
     /// A PEM bundle of one or more CA certs.
     pub cert_file: PathBuf,
+    /// The PEM CRLs of the CA: a client cert they list is refused. A reload
+    /// reads it again.
+    #[serde(default)]
+    pub crl_file: Option<PathBuf>,
 }
 
 /// Whether a host with a `client_ca` closes a connection without a client cert.
