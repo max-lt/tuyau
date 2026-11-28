@@ -13,6 +13,8 @@ pub struct Capabilities {
     pub mutual_tls: bool,
     /// `proxy_protocol` (feature `proxy-protocol`).
     pub proxy_protocol: bool,
+    /// `[[listeners]]` with `protocol = "smtp"` (feature `smtp`).
+    pub smtp: bool,
 }
 
 impl TunnelServer {
@@ -20,6 +22,7 @@ impl TunnelServer {
         Capabilities {
             mutual_tls: cfg!(feature = "mtls"),
             proxy_protocol: cfg!(feature = "proxy-protocol"),
+            smtp: cfg!(feature = "smtp"),
         }
     }
 }

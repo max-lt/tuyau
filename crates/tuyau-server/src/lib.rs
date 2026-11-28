@@ -19,6 +19,8 @@ mod proxy_protocol;
 mod public;
 mod routes;
 mod server;
+#[cfg(feature = "smtp")]
+mod smtp;
 mod sni;
 
 pub use capabilities::Capabilities;

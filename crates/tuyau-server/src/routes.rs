@@ -26,7 +26,7 @@ pub struct RouteEntry {
 
 /// The destination of a local upstream: a TCP address, a Unix socket path, or
 /// the name of an internal listener.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpstreamTarget {
     Tcp(SocketAddr),
     Unix(PathBuf),
@@ -89,6 +89,14 @@ fn key(listener: Option<&str>, host: &str) -> RouteKey {
     (listener.map(str::to_owned), host.to_owned())
 }
 
+/// A listener terminates TLS and gives its routes the plaintext.
+fn route_mode(tls_mode: TlsMode, listener: &Option<String>) -> TlsMode {
+    match listener {
+        Some(_) => TlsMode::TlsOffload,
+        None => tls_mode,
+    }
+}
+
 #[derive(Debug, Default)]
 struct ConfigRoutes {
     /// Static local upstreams. An exact upstream takes precedence over tunnels
@@ -118,6 +126,9 @@ pub struct RoutingTable {
     /// seam provisions HTTP-terminated hosts and never touches this set, so a
     /// configured offload host survives a dynamic `set_terminated` replacement.
     offload: Arc<RwLock<HashSet<String>>>,
+    /// The lowercase `server_name` of each listener. The public listener
+    /// answers their TLS-ALPN-01 challenges.
+    listener_names: Arc<HashSet<String>>,
 }
 
 impl RoutingTable {
@@ -133,7 +144,18 @@ impl RoutingTable {
             config: Arc::new(RwLock::new(config)),
             terminated: Arc::new(RwLock::new(terminated)),
             offload: Arc::new(RwLock::new(offload)),
+            listener_names: Arc::default(),
         }
+    }
+
+    /// A restart changes the listeners, so a reload keeps their names.
+    pub(crate) fn with_listener_names<'a>(mut self, names: impl Iterator<Item = &'a str>) -> Self {
+        self.listener_names = Arc::new(names.map(str::to_ascii_lowercase).collect());
+        self
+    }
+
+    pub(crate) fn is_listener_name(&self, host: &str) -> bool {
+        self.listener_names.contains(&host.to_ascii_lowercase())
     }
 
     /// Replace the routes of the config. Tunnels keep the routes they hold until
@@ -188,7 +210,7 @@ fn config_routes(
             };
             let upstream = LocalUpstream {
                 target,
-                tls_mode: u.tls_mode,
+                tls_mode: route_mode(u.tls_mode, &u.listener),
                 proxy_protocol: u.proxy_protocol,
             };
             let host = u.host.to_ascii_lowercase();
@@ -346,7 +368,7 @@ impl RoutingTable {
                 tracing::warn!(host = %granted.host, "proxy_protocol needs the `proxy-protocol` feature, ignored");
             }
             let proxy_protocol = proxy_protocol.filter(|_| cfg!(feature = "proxy-protocol"));
-            let tls_mode = granted.tls_mode;
+            let tls_mode = route_mode(granted.tls_mode, &granted.listener);
             let route = (granted.listener, granted.host);
             let entry = guard.entry(route).or_insert_with(|| HostRoutes {
                 client_name: client_name.to_string(),
@@ -443,6 +465,22 @@ impl RoutingTable {
         hosts.sort();
         hosts.dedup();
         hosts
+    }
+
+    /// `host` has a route on `listener`, also while no tunnel serves it.
+    #[cfg_attr(not(feature = "smtp"), allow(dead_code))]
+    pub(crate) fn knows(&self, listener: Option<&str>, host: &str) -> bool {
+        let lowercase = host.to_ascii_lowercase();
+        let exact = key(listener, &lowercase);
+        let config = self.config.read();
+
+        config.local.contains_key(&exact)
+            || config.tunnel_hosts.contains(&exact)
+            || self.inner.read().contains_key(&exact)
+            || host_patterns(&lowercase)
+                .iter()
+                .skip(1)
+                .any(|pattern| config.local.contains_key(&key(listener, pattern)))
     }
 
     /// Resolve `host` on `listener` (`None` for the public one) to a route. A
@@ -618,6 +656,23 @@ mod tests {
         assert_eq!(port(table.lookup(Some("mx"), "other.org")), Some(3));
         assert!(table.lookup(None, "other.org").is_none());
         assert!(table.lookup(Some("imap"), "example.com").is_none());
+        assert!(table.knows(Some("mx"), "Other.org"));
+        assert!(!table.knows(None, "other.org"));
+    }
+
+    #[test]
+    fn a_tunnel_host_of_a_listener_is_known_without_a_tunnel() {
+        let mail = HostnameEntry {
+            host: "example.com".into(),
+            client: "home".into(),
+            listener: Some("mx".into()),
+            ..Default::default()
+        };
+        let table = RoutingTable::from_config(&[mail], &[]);
+
+        assert!(table.lookup(Some("mx"), "example.com").is_none());
+        assert!(table.knows(Some("mx"), "example.com"));
+        assert!(!table.knows(None, "example.com"));
     }
 
     #[test]

@@ -44,7 +44,7 @@ use crate::config::{ClientAuth, ProxyProtocol, TlsMode};
 use crate::error::ServerError;
 use crate::meter::{Meter, Metered};
 use crate::routes::{Route, RouteEntry, RoutingTable, UpstreamTarget};
-use crate::sni::parse_sni;
+use crate::sni::{is_acme_challenge, parse_sni};
 
 const CLIENT_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const TLS_ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -55,7 +55,7 @@ const MAX_RECORD_SIZE: usize = 16 * 1024;
 /// immediately — would otherwise spin the loop at 100% CPU and starve every
 /// other connection (including anything else this server fronts). A healthy
 /// listener never takes this path, so the delay costs nothing in normal operation.
-const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+pub(crate) const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
 /// Default cap on concurrent public connections being handled (overridable via
 /// `ServerConfig::max_public_connections`). Bounds memory / FDs under a flood.
@@ -65,7 +65,7 @@ pub(crate) const DEFAULT_MAX_PUBLIC_CONNECTIONS: usize = 1024;
 /// single source IP can otherwise hold every global permit and starve everything
 /// the server fronts (a connection-exhaustion DoS). The floor keeps it usable
 /// when the global cap is tiny (tests), where the global limit binds first.
-fn max_conns_per_ip(global: usize) -> usize {
+pub(crate) fn max_conns_per_ip(global: usize) -> usize {
     (global / 8).max(16)
 }
 
@@ -74,18 +74,18 @@ fn max_conns_per_ip(global: usize) -> usize {
 /// (and the entry dropped at zero, so the map stays bounded by live IPs) when it
 /// is dropped. parking_lot Mutex — non-poisoning, like the routing table.
 #[derive(Clone)]
-struct PerIpLimiter {
+pub(crate) struct PerIpLimiter {
     max_per_ip: usize,
     counts: Arc<parking_lot::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>,
 }
 
-struct IpPermit {
+pub(crate) struct IpPermit {
     ip: std::net::IpAddr,
     counts: Arc<parking_lot::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>,
 }
 
 impl PerIpLimiter {
-    fn new(max_per_ip: usize) -> Self {
+    pub(crate) fn new(max_per_ip: usize) -> Self {
         Self {
             max_per_ip,
             counts: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
@@ -94,7 +94,7 @@ impl PerIpLimiter {
 
     /// Reserve a slot for `ip`, or `None` if it's already at the cap. A fresh IP
     /// (count 0) is always below the cap (cap ≥ 1), so this never leaves a 0 entry.
-    fn try_acquire(&self, ip: std::net::IpAddr) -> Option<IpPermit> {
+    pub(crate) fn try_acquire(&self, ip: std::net::IpAddr) -> Option<IpPermit> {
         let mut counts = self.counts.lock();
         let c = counts.entry(ip).or_insert(0);
         if *c >= self.max_per_ip {
@@ -136,7 +136,7 @@ pub(crate) enum ClientCert {
 /// The TLS configs of the public listener, by host.
 pub(crate) type PublicTls = Arc<crate::client_ca::ClientCas>;
 
-pub(crate) struct PublicListenerHandle {
+pub(crate) struct ListenerHandle {
     pub local_addr: SocketAddr,
     pub join: JoinHandle<()>,
 }
@@ -149,7 +149,7 @@ pub(crate) async fn start(
     max_conns: usize,
     error_502: Arc<str>,
     cancel: CancellationToken,
-) -> Result<PublicListenerHandle, ServerError> {
+) -> Result<ListenerHandle, ServerError> {
     let listener = TcpListener::bind(listen_addr).await?;
     let local_addr = listener.local_addr()?;
 
@@ -160,7 +160,7 @@ pub(crate) async fn start(
         .await;
     });
 
-    Ok(PublicListenerHandle { local_addr, join })
+    Ok(ListenerHandle { local_addr, join })
 }
 
 pub(crate) fn build_rustls_config(
@@ -306,16 +306,16 @@ enum CertCheck {
 
 /// The two ends of a public connection.
 #[derive(Clone, Copy)]
-struct Ends {
-    peer: SocketAddr,
-    /// The address of the public listener that took the connection.
+pub(crate) struct Ends {
+    pub(crate) peer: SocketAddr,
+    /// The address of the listener that took the connection.
     #[cfg_attr(not(feature = "proxy-protocol"), allow(dead_code))]
-    local: SocketAddr,
+    pub(crate) local: SocketAddr,
 }
 
 impl Ends {
     /// Without the `proxy-protocol` feature, no route has a version.
-    fn proxy_header(self, version: Option<ProxyProtocol>) -> Option<Vec<u8>> {
+    pub(crate) fn proxy_header(self, version: Option<ProxyProtocol>) -> Option<Vec<u8>> {
         #[cfg(feature = "proxy-protocol")]
         return version.map(|v| v.header(self.peer, self.local));
         #[cfg(not(feature = "proxy-protocol"))]
@@ -351,6 +351,8 @@ where
         tracing::warn!(peer = %peer, "no SNI in ClientHello, dropping");
         return Ok(());
     };
+    // The cert of a listener comes from a TLS-ALPN-01 challenge on this one
+    let challenge = is_acme_challenge(&client_hello) && routes.is_listener_name(&sni);
 
     // 3. Wrap the stream so the ClientHello bytes we already read are replayed.
     let prefixed = PrefixedStream::new(client_hello, stream);
@@ -360,7 +362,7 @@ where
     //    tunnel is routing it yet — so its ACME challenge / cert is served (the
     //    cert is for the domain, independent of any agent). Only a *real* request
     //    then continues to the live backend.
-    if routes.is_terminated(&sni) {
+    if challenge || routes.is_terminated(&sni) {
         let (config, cert_check) = match tls.policy(&sni) {
             Policy::ServerWide { config, proxy } => (config, CertCheck::ServerWide { proxy }),
             Policy::Mutual { config, auth } => (config, CertCheck::Mutual(auth)),
@@ -572,7 +574,7 @@ async fn dispatch_local<S>(
 
 /// Writes the PROXY protocol header, if any, before the first byte of the
 /// client. `false` on failure (logged).
-async fn send_proxy_header<W: AsyncWrite + Unpin>(
+pub(crate) async fn send_proxy_header<W: AsyncWrite + Unpin>(
     upstream: &mut W,
     header: Option<Vec<u8>>,
     sni: &str,

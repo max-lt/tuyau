@@ -472,7 +472,8 @@ impl ServerConfig {
             if !known.insert(l.name.as_str()) {
                 return Err(ConfigError::DuplicateListener(l.name.clone()));
             }
-            if !addrs.insert(l.addr) {
+            // Port 0 takes a free port
+            if l.addr.port() != 0 && !addrs.insert(l.addr) {
                 return Err(ConfigError::ListenerAddr(l.name.clone()));
             }
             if l.server_name.is_empty() || l.server_name.contains('*') {
@@ -1383,6 +1384,7 @@ mod tests {
     }
 
     /// A config with a `mx` listener on port 25, and `rest` after it.
+    #[cfg(feature = "smtp")]
     fn with_listener(rest: &str) -> Result<ServerConfig, ConfigError> {
         let toml = format!(
             "listen_addr = \"0.0.0.0:4433\"\npublic_listen_addr = \"0.0.0.0:443\"\n\
@@ -1396,9 +1398,11 @@ mod tests {
         Ok(config)
     }
 
+    #[cfg(feature = "smtp")]
     const MAIL: &str =
         "[[hostnames]]\nhost = \"example.com\"\nclient = \"home\"\nlistener = \"mx\"\n";
 
+    #[cfg(feature = "smtp")]
     #[test]
     fn a_host_has_a_route_on_each_listener() {
         let config = with_listener(&format!(
@@ -1418,6 +1422,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "smtp")]
     #[test]
     fn a_route_names_a_listener_that_exists_and_sets_no_tls() {
         assert!(matches!(
@@ -1443,6 +1448,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "smtp")]
     #[test]
     fn a_listener_has_its_own_name_address_and_server_name() {
         let second = |fields: &str| {

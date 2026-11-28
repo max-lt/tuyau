@@ -41,6 +41,8 @@ a local service.
   headers.
 - **Client address**: `X-Real-IP` and `X-Forwarded-For` on HTTP, the PROXY
   protocol (v1, v2) on the other modes.
+- **Mail exchanger**: an SMTP listener on port 25 terminates STARTTLS and
+  sends each transaction to the target of the domain of its recipients.
 - **Library-first client**: `tuyau-client` is a Rust crate. With the `axum`
   feature, a `TunnelListener` takes the place of a `TcpListener`. A
   TypeScript SDK is in `sdk/ts`.

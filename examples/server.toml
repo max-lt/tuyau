@@ -100,8 +100,7 @@ tls_mode = "passthrough"
 # client_auth = "optional"
 
 # A mail exchanger on port 25. A route with listener = "mx" takes the mail of
-# its domain (the domain of the recipient). The server checks these keys, but
-# does not open the port yet.
+# its domain (the domain of the recipient).
 # [[listeners]]
 # name = "mx"
 # addr = "0.0.0.0:25"

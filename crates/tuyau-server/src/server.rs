@@ -69,6 +69,8 @@ pub struct TunnelServer {
     host_certs: Option<Arc<HostCertResolver>>,
     // The client CAs of the public listener and the hosts that ask for them
     client_cas: Option<Arc<ClientCas>>,
+    /// The `[[listeners]]`, by name
+    listeners: Vec<(String, public::ListenerHandle)>,
     mode: Mode,
     fixed: Fixed,
     internal: Internal,
@@ -240,8 +242,12 @@ impl TunnelServer {
         let fingerprint = material.fingerprint;
 
         let cancel = CancellationToken::new();
-        let routes = RoutingTable::from_config(&config.hostnames, &config.upstreams);
+        let routes = RoutingTable::from_config(&config.hostnames, &config.upstreams)
+            .with_listener_names(config.listeners.iter().map(|l| l.server_name.as_str()));
         let internal = Internal::default();
+        let max_conns = config
+            .max_public_connections
+            .unwrap_or(public::DEFAULT_MAX_PUBLIC_CONNECTIONS);
 
         // Optional public listener, only spawned if configured. A host with a
         // cert file serves it; the others take the cert of their issuer.
@@ -264,9 +270,6 @@ impl TunnelServer {
                     None => public::ClientCert::Any,
                 };
 
-                let max_conns = config
-                    .max_public_connections
-                    .unwrap_or(public::DEFAULT_MAX_PUBLIC_CONNECTIONS);
                 // A deployment can brand the 502 page (e.g. add a dashboard
                 // link); fall back to the built-in if unset or unreadable.
                 let error_502: Arc<str> = match &config.error_502_file {
@@ -311,6 +314,20 @@ impl TunnelServer {
             None => (None, None, None, None, None),
         };
 
+        // A listener takes the cert of its server_name from the issuers
+        let issuers = match issuers {
+            None if !config.listeners.is_empty() => {
+                Some(Arc::new(Issuers::new(&config, cancel.clone())?))
+            }
+            issuers => issuers,
+        };
+        // Config validation refuses a listener without the `smtp` feature
+        #[cfg(feature = "smtp")]
+        let listeners =
+            start_listeners(&config, &issuers, &routes, &internal, max_conns, &cancel).await?;
+        #[cfg(not(feature = "smtp"))]
+        let listeners = Vec::new();
+
         let control = Control::new();
         let endpoint_clone = endpoint.clone();
         let routes_clone = routes.clone();
@@ -340,6 +357,7 @@ impl TunnelServer {
             issuers,
             host_certs,
             client_cas,
+            listeners,
             mode,
             fixed: Fixed::of(&config),
             internal,
@@ -367,6 +385,14 @@ impl TunnelServer {
 
     /// Address the public TLS listener is bound to, or `None` if the server
     /// was configured without a `public_listen_addr`.
+    /// The bound address of the `[[listeners]]` entry `name`.
+    pub fn listener_addr(&self, name: &str) -> Option<SocketAddr> {
+        self.listeners
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, listener)| listener.local_addr)
+    }
+
     pub fn public_local_addr(&self) -> Option<SocketAddr> {
         self.public_addr
     }
@@ -506,6 +532,9 @@ impl TunnelServer {
         if let Some(h) = self.public_handle {
             let _ = h.await;
         }
+        for (_, listener) in self.listeners {
+            let _ = listener.join.await;
+        }
         // ACME tasks are tied to `cancel` (already cancelled above) — they self-
         // terminate; nothing to await.
         drop(self.issuers);
@@ -513,9 +542,45 @@ impl TunnelServer {
     }
 }
 
+#[cfg(feature = "smtp")]
+async fn start_listeners(
+    config: &ServerConfig,
+    issuers: &Option<Arc<Issuers>>,
+    routes: &RoutingTable,
+    internal: &Internal,
+    max_conns: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<(String, public::ListenerHandle)>, ServerError> {
+    let mut listeners = Vec::new();
+    for entry in &config.listeners {
+        let issuers = issuers.clone().expect("a listener has the issuers");
+        let handle = crate::smtp::start(
+            entry,
+            issuers,
+            routes.clone(),
+            internal.clone(),
+            max_conns,
+            cancel.clone(),
+        )
+        .await
+        .inspect_err(|e| {
+            tracing::error!(listener = %entry.name, addr = %entry.addr, error = %e, "listener bind failed");
+        })?;
+        tracing::info!(listener = %entry.name, addr = %handle.local_addr, server_name = %entry.server_name, "smtp listener active");
+        listeners.push((entry.name.clone(), handle));
+    }
+    Ok(listeners)
+}
+
 /// Load the files that `config` names, as a start would, and drop them.
 fn check_files(config: &ServerConfig) -> Result<(), ServerError> {
     HostCerts::load(config)?;
+    for listener in &config.listeners {
+        if let (Some(cert_file), Some(key_file)) = (&listener.tls_cert_file, &listener.tls_key_file)
+        {
+            cert::load_chain(cert_file, key_file)?;
+        }
+    }
     issuers::check(&config.effective_issuers())?;
 
     if let Some(path) = &config.client_ca_file {

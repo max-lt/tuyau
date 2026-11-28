@@ -250,9 +250,6 @@ its local service.
 
 ### Listeners
 
-> **Status:** the server checks these keys. It does not open the port of a
-> listener yet.
-
 A `[[listeners]]` entry is a TCP port in addition to the public listener. Its
 protocol tells it the host of each connection. Feature `smtp`.
 
@@ -285,20 +282,55 @@ proxy_protocol = "v2"
 | `issuer` | none | The issuer of the cert of `server_name`. |
 | `tls_cert_file`, `tls_key_file` | none | The cert of `server_name`. Not with `issuer`. |
 
-The listener terminates TLS with the cert of `server_name`. A route on a
-listener does not take `tls_mode`, `tls_cert_file`, `tls_key_file`, `issuer`,
-`client_ca` or `client_auth`.
+The listener terminates TLS with the cert of `server_name`, also when the
+client sends no SNI. It finds this cert as it finds the cert of a host. See
+[Certs](#certs). An `acme` issuer validates `server_name` with a TLS-ALPN-01
+challenge on the public listener: set `public_listen_addr`, and point the DNS
+name `server_name` to the server.
 
-**`smtp`**: a listener for a mail exchanger (MX).
+A route on a listener does not take `tls_mode`, `tls_cert_file`,
+`tls_key_file`, `issuer`, `client_ca` or `client_auth`. Its target gets the
+plaintext. Through a tunnel, the stream has the mode `tls_offload` and the
+name of the listener. The client sends it to the `[[ingress]]` rule with the
+same `listener` and `host`.
 
-- The host of a route is the domain of a recipient, from `RCPT TO`. A
-  `*.example.com` or `*` upstream matches it as it matches a hostname.
-- The listener answers the SMTP client, and terminates STARTTLS.
-- The first `RCPT TO` selects the route. A domain without a route gets
-  `550 5.7.1`. A recipient of another route gets `452 4.5.3`: the client
-  sends it again in a new transaction.
-- The target gets plaintext SMTP: `EHLO`, `MAIL FROM` and the `RCPT TO` of
-  the client, then the rest of the session.
+**`smtp`**: a mail exchanger (MX) for the domains of the routes.
+
+- The host of a route is the domain of a recipient, from `RCPT TO`, in
+  lowercase. A `*.example.com` or `*` upstream matches it as it matches a
+  hostname.
+- The greeting is `220 <server_name> ESMTP`. `EHLO` gives `PIPELINING`,
+  `8BITMIME`, `SMTPUTF8`, `ENHANCEDSTATUSCODES`, and `STARTTLS` before TLS.
+- STARTTLS is optional for the client. The listener discards the bytes that
+  the client sends after `STARTTLS` and before the TLS handshake.
+- The first recipient with a route selects the target of the transaction.
+  The listener connects to the target and writes the PROXY protocol header if
+  the route sets it. Then it sends the `EHLO` (or `HELO`) and the `MAIL FROM`
+  of the client.
+- The listener sends each `RCPT TO` and `DATA` of the transaction to the
+  target, and gives the reply of the target to the client.
+- Each transaction selects its target again. The listener keeps the
+  connection to the target for the next transaction to the same target.
+- The timeouts are those of RFC 5321: 5 minutes for a command or a reply,
+  3 minutes for a block of a message, 10 minutes for the end of a message.
+
+The listener gives these replies itself:
+
+| Case | Reply |
+|------|-------|
+| The domain has no route. | `550 5.7.1` |
+| The domain has a route, but no tunnel is connected or the target does not answer. | `451 4.4.1` |
+| The target of the recipient is not the target of the transaction. The client sends the recipient again in another transaction. | `452 4.5.3` |
+| The connection to the target stops. | `451 4.4.2` |
+| A message has a CR or an LF without the other. The listener closes the connection. | `554 5.5.2` |
+| `VRFY` | `252 2.5.0` |
+| `AUTH`, `BDAT` and the other commands | `502 5.5.2` |
+
+The listener is not a submission server (port 587): it has no `AUTH`.
+
+With the `dynamic` feature, the server knows a host of a listener that the
+backend gives only while its client is connected. Without a tunnel, its
+domain gets `550 5.7.1`.
 
 ### Which key goes where
 

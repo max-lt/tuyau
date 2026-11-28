@@ -20,6 +20,43 @@ const MAX_SNI_LEN: usize = 253;
 /// an SNI extension; `None` otherwise. Never panics on arbitrary input — every
 /// read is bounds-checked and every advance is `checked_add`.
 pub(crate) fn parse_sni(buf: &[u8]) -> Option<String> {
+    // server_name extension: list_length (2) | ServerName entries
+    let data = extension(buf, 0x0000)?;
+    let mut q = 2;
+    while q < data.len() {
+        let name_type = read_u8(data, &mut q)?;
+        let name_len = read_u16(data, &mut q)? as usize;
+        let name_end = q.checked_add(name_len)?;
+        if name_end > data.len() {
+            return None;
+        }
+        if name_type == 0x00 {
+            // host_name — reject implausibly long names (not a hostname).
+            if name_len > MAX_SNI_LEN {
+                return None;
+            }
+            return std::str::from_utf8(&data[q..name_end])
+                .ok()
+                .map(String::from);
+        }
+        q = name_end;
+    }
+
+    None
+}
+
+/// The client offers `acme-tls/1` and no other ALPN protocol: a TLS-ALPN-01
+/// validator.
+pub(crate) fn is_acme_challenge(buf: &[u8]) -> bool {
+    // ALPN extension: list_length (2) | (length (1) | protocol) entries
+    let Some(data) = extension(buf, 0x0010) else {
+        return false;
+    };
+    data.get(2..) == Some(b"\x0aacme-tls/1".as_slice())
+}
+
+/// The data of the extension `wanted` of a ClientHello record.
+fn extension(buf: &[u8], wanted: u16) -> Option<&[u8]> {
     let mut p = 0usize;
 
     // Record header: type (1) | version (2) | length (2)
@@ -64,31 +101,9 @@ pub(crate) fn parse_sni(buf: &[u8]) -> Option<String> {
         if ext_end_inner > ext_end {
             return None;
         }
-
-        if ext_type == 0x0000 {
-            // server_name extension: list_length (2) | ServerName entries
-            let mut q = p;
-            let _list_len = read_u16(buf, &mut q)?;
-            while q < ext_end_inner {
-                let name_type = read_u8(buf, &mut q)?;
-                let name_len = read_u16(buf, &mut q)? as usize;
-                let name_end = q.checked_add(name_len)?;
-                if name_end > ext_end_inner {
-                    return None;
-                }
-                if name_type == 0x00 {
-                    // host_name — reject implausibly long names (not a hostname).
-                    if name_len > MAX_SNI_LEN {
-                        return None;
-                    }
-                    return std::str::from_utf8(&buf[q..name_end])
-                        .ok()
-                        .map(String::from);
-                }
-                q = name_end;
-            }
+        if ext_type == wanted {
+            return Some(&buf[p..ext_end_inner]);
         }
-
         p = ext_end_inner;
     }
 
@@ -127,6 +142,10 @@ mod tests {
     /// random bytes to the right shape; cipher_suites, compression_methods
     /// kept tiny.
     fn craft_client_hello_with_sni(host: &str) -> Vec<u8> {
+        client_hello(&sni_extension(host))
+    }
+
+    fn sni_extension(host: &str) -> Vec<u8> {
         // ServerName entry: name_type(1) | name_length(2) | name
         let mut server_name = Vec::new();
         server_name.push(0x00);
@@ -143,11 +162,33 @@ mod tests {
         sni_ext.extend_from_slice(&0x0000u16.to_be_bytes());
         sni_ext.extend_from_slice(&(sni_list.len() as u16).to_be_bytes());
         sni_ext.extend_from_slice(&sni_list);
+        sni_ext
+    }
 
+    /// A ClientHello with the SNI `host` and the ALPN `protocols`.
+    fn client_hello_with_alpn(host: &str, protocols: &[&[u8]]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for protocol in protocols {
+            list.push(protocol.len() as u8);
+            list.extend_from_slice(protocol);
+        }
+        let mut alpn = Vec::new();
+        alpn.extend_from_slice(&(list.len() as u16).to_be_bytes());
+        alpn.extend_from_slice(&list);
+
+        let mut exts = sni_extension(host);
+        exts.extend_from_slice(&0x0010u16.to_be_bytes());
+        exts.extend_from_slice(&(alpn.len() as u16).to_be_bytes());
+        exts.extend_from_slice(&alpn);
+        client_hello(&exts)
+    }
+
+    /// A ClientHello record with the extensions `ext_bytes`.
+    fn client_hello(ext_bytes: &[u8]) -> Vec<u8> {
         // Extensions block: length(2) | extensions
         let mut exts = Vec::new();
-        exts.extend_from_slice(&(sni_ext.len() as u16).to_be_bytes());
-        exts.extend_from_slice(&sni_ext);
+        exts.extend_from_slice(&(ext_bytes.len() as u16).to_be_bytes());
+        exts.extend_from_slice(ext_bytes);
 
         // ClientHello body: version(2) | random(32) | session_id_len(1) | ...
         let mut body = Vec::new();
@@ -178,6 +219,19 @@ mod tests {
         rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
         rec.extend_from_slice(&hs);
         rec
+    }
+
+    #[test]
+    fn an_acme_validator_offers_acme_tls_alone() {
+        let acme = client_hello_with_alpn("mx.example.com", &[b"acme-tls/1"]);
+        let browser = client_hello_with_alpn("mx.example.com", &[b"h2", b"acme-tls/1"]);
+
+        assert!(is_acme_challenge(&acme));
+        assert_eq!(parse_sni(&acme).as_deref(), Some("mx.example.com"));
+        assert!(!is_acme_challenge(&browser));
+        assert!(!is_acme_challenge(&craft_client_hello_with_sni(
+            "mx.example.com"
+        )));
     }
 
     #[test]

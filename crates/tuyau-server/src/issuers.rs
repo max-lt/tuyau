@@ -43,21 +43,46 @@ struct ConfigIssuers {
     /// Hosts and patterns of the entries with a cert file: that cert wins, so
     /// ACME orders none for them
     own_certs: HashSet<String>,
+    /// Lowercase `server_name` of each listener, which needs a cert as a
+    /// terminated host does
+    listener_names: Vec<String>,
 }
 
 impl ConfigIssuers {
+    /// A host entry wins over a listener of the same name.
     fn of(config: &ServerConfig) -> Self {
-        let hosts = config
-            .host_issuers()
-            .map(|(host, _, _, issuer)| (host.to_ascii_lowercase(), issuer.to_string()))
+        let listeners = config.listeners.iter();
+        let hosts = listeners
+            .clone()
+            .filter_map(|l| Some((l.server_name.as_str(), l.issuer.as_deref()?)))
+            .chain(
+                config
+                    .host_issuers()
+                    .map(|(host, _, _, issuer)| (host, issuer)),
+            )
+            .map(|(host, issuer)| (host.to_ascii_lowercase(), issuer.to_string()))
             .collect();
-        let own_certs = config
-            .host_certs()
-            .filter(|(_, _, cert, _)| cert.is_some())
-            .map(|(host, _, _, _)| host.to_ascii_lowercase())
+        let own_certs = listeners
+            .clone()
+            .filter(|l| l.tls_cert_file.is_some())
+            .map(|l| l.server_name.as_str())
+            .chain(
+                config
+                    .host_certs()
+                    .filter(|(_, _, cert, _)| cert.is_some())
+                    .map(|(host, _, _, _)| host),
+            )
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let listener_names = listeners
+            .map(|l| l.server_name.to_ascii_lowercase())
             .collect();
 
-        Self { hosts, own_certs }
+        Self {
+            hosts,
+            own_certs,
+            listener_names,
+        }
     }
 }
 
@@ -212,8 +237,8 @@ impl Issuers {
             .collect();
     }
 
-    /// Order the certs of the ACME issuers for the `terminated` names, and
-    /// stop the orders of the names they no longer serve.
+    /// Order the certs of the ACME issuers for the `terminated` names and the
+    /// listeners, and stop the orders of the names they no longer serve.
     pub(crate) fn plan_acme(&self, terminated: &[String]) {
         let plan = self.acme_plan(terminated);
         let state = self.state.read();
@@ -226,13 +251,13 @@ impl Issuers {
         }
     }
 
-    /// The names that each ACME issuer serves among `terminated`: exact names
-    /// without a cert file of their own.
+    /// The names that each ACME issuer serves among `terminated` and the
+    /// listeners: exact names without a cert file of their own.
     fn acme_plan(&self, terminated: &[String]) -> HashMap<String, HashSet<String>> {
         let state = self.state.read();
         let mut plan: HashMap<String, HashSet<String>> = HashMap::new();
 
-        for host in terminated {
+        for host in terminated.iter().chain(&state.config.listener_names) {
             let host = host.to_ascii_lowercase();
             let own_cert = host_patterns(&host)
                 .iter()
@@ -476,9 +501,15 @@ fn start_acme(
     resolver
 }
 
-impl ResolvesServerCert for Issuers {
-    fn resolve(&self, ch: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let host = ch.server_name()?.trim_end_matches('.').to_ascii_lowercase();
+impl Issuers {
+    /// The cert of `host`, whatever the SNI of `ch`: a listener serves the
+    /// cert of its `server_name`.
+    pub(crate) fn resolve_name(
+        &self,
+        host: &str,
+        ch: ClientHello<'_>,
+    ) -> Option<Arc<CertifiedKey>> {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
         let issuer = self.state.read().issuer_of(&host);
 
         let Some((issuer, _)) = issuer else {
@@ -497,6 +528,13 @@ impl ResolvesServerCert for Issuers {
                     .or_else(|| self.fallback.cert_for(&host))
             }
         }
+    }
+}
+
+impl ResolvesServerCert for Issuers {
+    fn resolve(&self, ch: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let host = ch.server_name()?.to_owned();
+        self.resolve_name(&host, ch)
     }
 }
 
@@ -596,6 +634,30 @@ mod tests {
             Some(&HashSet::from(["public.example.com".to_string()]))
         );
         assert_eq!(plan.len(), 1);
+    }
+
+    #[cfg(feature = "smtp")]
+    #[test]
+    fn the_server_name_of_a_listener_takes_its_issuer_and_an_acme_order() {
+        let issuers = issuers(&format!(
+            "{CONFIG}
+            [[listeners]]
+            name = \"mx\"
+            addr = \"127.0.0.1:2525\"
+            protocol = \"smtp\"
+            server_name = \"MX.example.com\"
+            issuer = \"le\"
+            "
+        ));
+
+        assert_eq!(
+            issuer_name(&issuers, "mx.example.com").as_deref(),
+            Some("le")
+        );
+        assert_eq!(
+            issuers.acme_plan(&[]).get("le"),
+            Some(&HashSet::from(["mx.example.com".to_string()]))
+        );
     }
 
     #[test]
