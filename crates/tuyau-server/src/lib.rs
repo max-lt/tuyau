@@ -23,6 +23,9 @@ mod server;
 mod smtp;
 mod sni;
 
+/// The package version, then `+` and the short commit when the build ran in a git checkout.
+pub const VERSION: &str = env!("TUYAU_VERSION");
+
 pub use capabilities::Capabilities;
 pub use config::{
     AcmeSection, Balance, ClientAuth, ClientCaEntry, ClientEntry, HostnameEntry, IssuerEntry,
