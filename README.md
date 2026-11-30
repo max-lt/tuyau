@@ -1,14 +1,12 @@
 # Tuyau
 
-A hostname-routed reverse tunnel over QUIC: expose local services on a public
-HTTPS endpoint without opening inbound ports. Shaped like Cloudflare Tunnel,
-but **open source and self-hostable**, with an optional **passthrough** mode
-that never decrypts the tunneled traffic.
+A reverse tunnel over QUIC, routed by hostname. A local service gets a public
+HTTPS hostname, and its machine opens no inbound port. It works like
+Cloudflare Tunnel, and you run the server.
 
-A public `tuyau-server` terminates (or peeks, in passthrough) public TLS on
-port 443 and forwards each connection over a QUIC tunnel to the
-`tuyau-client` that owns the requested hostname. The client forwards it on to
-a local service.
+`tuyau-server` takes the public TLS connections on port 443 and routes each one
+by its SNI. It sends the connection over a QUIC tunnel to the `tuyau-client`
+of that hostname. The client sends it to a local service.
 
 ```text
   internet                              your machine / cluster
@@ -20,8 +18,8 @@ a local service.
               (tunnel 4433/UDP)
 ```
 
-> **Status:** alpha. Running in production, but the wire protocol may still
-> change between releases.
+Status: alpha. A release can change the wire protocol and its ALPN
+(`tuyau/2`). A client and a server with different ALPNs do not connect.
 
 ## Features
 
@@ -43,16 +41,16 @@ a local service.
   protocol (v1, v2) on the other modes.
 - **Mail exchanger**: an SMTP listener on port 25 terminates STARTTLS and
   sends each transaction to the target of the domain of its recipients.
-- **Library-first client**: `tuyau-client` is a Rust crate. With the `axum`
-  feature, a `TunnelListener` takes the place of a `TcpListener`. A
-  TypeScript SDK is in `sdk/ts`.
-- **Container-native CLI**: flags, `TUYAU_*` env vars, and the token in a
-  file (Docker secrets).
+- **Client crate**: `tuyau-client` is a Rust crate. With the `axum` feature,
+  a `TunnelListener` takes the place of a `TcpListener`. `sdk/ts` is a
+  TypeScript SDK.
+- **CLI**: flags, `TUYAU_*` env vars, and the token in a file (Docker
+  secrets).
 - **Pinned tunnel cert**: the client checks the SHA-256 fingerprint of the
   server cert. The tunnel needs no PKI.
 - **Reload without a restart**: `-t` checks a config, and `-s reload` loads
   it. A config that does not load changes nothing.
-- **Built to stay up**: connection limits (global and per IP), routing locks
+- **Limits and health**: connection limits (global and per IP), routing locks
   that do not poison, `TunnelServer::healthy()` for a watchdog, and a 502
   page that you can replace.
 
@@ -61,23 +59,19 @@ configs.
 
 ## Build
 
-Requires Rust 1.85+ (edition 2024). Both `server` and `client` ship as
-subcommands of the same `tuyau` binary.
+You need Rust 1.88 or later. `server` and `client` are subcommands of the
+`tuyau` binary.
 
 ```bash
 cargo build --release                     # binary at target/release/tuyau
-cargo install --path crates/tuyau-cli     # or put `tuyau` on PATH
+cargo install --path crates/tuyau-cli     # binary in ~/.cargo/bin
 ```
 
-Container image (server + client in one):
+The container image has the server and the client:
 
 ```bash
 docker build -t tuyau .
 ```
-
-Embedding the client as a library: add `tuyau-client` as a dependency and
-enable the `axum` feature for the [`axum::serve`](#3-or-embed-it-in-your-axum-app)
-adapter.
 
 Features of `tuyau-server`:
 
@@ -113,10 +107,10 @@ client = "service-a"
 
 ```bash
 tuyau server --config server.toml
-# logs the cert SHA-256 fingerprint at startup — copy it
+# logs the SHA-256 fingerprint of the tunnel cert
 ```
 
-### 2. Run the client (Docker-style with env + secret file)
+### 2. Run the client
 
 ```bash
 TUYAU_SERVER=tunnel.example.com:4433 \
@@ -125,10 +119,10 @@ TUYAU_TOKEN_FILE=./tuyau-token.hex \
 tuyau client --ingress alpha.example.com=127.0.0.1:8080
 ```
 
-Or via TOML (see `examples/client.toml`). See `examples/docker-compose.yml`
-for a complete Compose setup with Docker secrets.
+`examples/client.toml` gives the same config as a file.
+`examples/docker-compose.yml` runs the client with Compose and a Docker secret.
 
-### 3. Or embed it in your axum app
+### 3. Or embed the client in an axum app
 
 ```rust
 use tuyau_client::{ClientConfig, TunnelClient};
@@ -142,31 +136,21 @@ axum::serve(listener, my_router)
     .await?;
 ```
 
-Requires the `axum` feature on `tuyau-client`. Full example:
-[`crates/tuyau-client/examples/axum.rs`](crates/tuyau-client/examples/axum.rs).
-
-## Deployment shapes
-
-Tuyau is designed for three distinct shapes:
-
-- **Self-host (OSS)** — you run both ends on your own infrastructure.
-- **Cloud Marketplace** (planned) — pre-built AMI / container image you
-  launch on your own AWS / Scaleway / OVH account. You stay sovereign.
-- **Managed** (planned) — passthrough-only hosted service for teams that
-  want the tunnel without operating the server, where "the operator cannot
-  read your traffic" is a structural property of the OSS code.
+This needs the `axum` feature of `tuyau-client`.
+[`crates/tuyau-client/examples/axum.rs`](crates/tuyau-client/examples/axum.rs)
+is the full example.
 
 ## Workspace
 
 ```
 crates/
-├── tuyau-protocol/   wire frames + length-delimited CBOR codec
-├── tuyau-server/     QUIC listener + public TLS listener + routing table
-├── tuyau-client/     QUIC dialer + listener adapter (axum, lib-first)
-└── tuyau-cli/        binary `tuyau` with `server` and `client` subcommands
+├── tuyau-protocol/   wire frames, CBOR with a length prefix
+├── tuyau-server/     QUIC listener, public listeners, routing table
+├── tuyau-client/     QUIC dialer, listener for axum
+└── tuyau-cli/        the `tuyau` binary, with `server` and `client`
 sdk/
-└── ts/               TypeScript client SDK (Bun) — serve a local handler
-                      through the tunnel without the Rust CLI
+└── ts/               TypeScript client SDK (Bun): serves a local handler
+                      through the tunnel, with no Rust CLI
 ```
 
 ## License
